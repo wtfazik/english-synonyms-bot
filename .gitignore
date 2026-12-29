@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+!.env.server.example
+ANTIGRAVITY_2_0_HANDOFF.md
+.venv/
+__pycache__/
+*.pyc
+data/
+*.db*
+*.sqlite*
+*.log
+evaluation-results/
+.ruff_cache/
