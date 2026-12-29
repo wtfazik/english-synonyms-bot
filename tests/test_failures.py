@@ -130,4 +130,22 @@ class FailureTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ModelError):
             await model.card("цель",{"level":"B1","topics":""})
         await model.client.aclose()
+    async def test_models_fails_over_to_next_key(self):
+        model=Gemini(replace(CFG,external=True,key="one",keys=("one","two"),model="test-model"))
+        used=[]
+        def handler(request):
+            key=request.headers["x-goog-api-key"]
+            used.append(key)
+            if key=="one":
+                return httpx.Response(401,json={"error":{"message":"invalid key"}})
+            return httpx.Response(200,json={"models":[
+                {"name":"models/test-model","supportedGenerationMethods":["generateContent"]}]})
+        await model.client.aclose()
+        model.client=httpx.AsyncClient(base_url="https://example.test/",transport=httpx.MockTransport(handler))
+        try:
+            names=await model.models()
+            self.assertEqual(names,["test-model"])
+            self.assertEqual(used,["one","two"])
+        finally:
+            await model.client.aclose()
 

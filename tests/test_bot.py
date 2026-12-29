@@ -239,12 +239,17 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         self.model.card.assert_awaited_once()
     async def test_quiz_does_not_blank_inside_another_word(self):
         value=json.loads(json.dumps(DATA))
+        value["words"][0]["example"]["en"]="The goalie is here."
         value["words"].append({"en":"art","translation":"искусство","cefr":"B1",
             "context":"искусство","example":{"en":"The cart is here.","ru":"Тележка здесь."}})
         self.model.card.return_value=parse_result(json.dumps(value))
         await self.send(1,"цель")
         cards=[m for m in self.bot.sent if type(m).__name__=="SendMessage" and "Главное значение" in m.text]
-        self.assertIsNone(cards[0].reply_markup)
+        buttons=[b for row in cards[0].reply_markup.inline_keyboard for b in row]
+        self.assertFalse(any("Проверить себя" in b.text for b in buttons))
+        self.assertTrue(any(b.copy_text and b.copy_text.text=="goal" for b in buttons))
+        self.assertTrue(any("В словарь" in b.text for b in buttons))
+        self.assertTrue(any("Ошибка" in b.text for b in buttons))
     async def test_settings_validation(self):
         await self.send(1,"/time 25:99")
         self.assertEqual(self.db.user(1)["send_time"],"09:00")

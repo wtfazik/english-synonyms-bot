@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import time
 import unicodedata
@@ -24,6 +25,27 @@ class DB:
         CREATE TABLE IF NOT EXISTS deliveries (
           user_id INTEGER, day TEXT, slot INTEGER, word TEXT, status TEXT,
           PRIMARY KEY(user_id,day,slot));
+        CREATE TABLE IF NOT EXISTS quizzes (
+          token TEXT PRIMARY KEY, user_id INTEGER, answer TEXT, context TEXT,
+          expires_at REAL, options_json TEXT, question TEXT);
+        CREATE TABLE IF NOT EXISTS card_actions (
+          token TEXT PRIMARY KEY, user_id INTEGER, word TEXT, sense TEXT,
+          top_en TEXT, top_tr TEXT, cefr TEXT, snippet TEXT,
+          reported INTEGER DEFAULT 0, created_at REAL);
+        CREATE TABLE IF NOT EXISTS vocab (
+          user_id INTEGER, norm_word TEXT, display_word TEXT, translation TEXT,
+          sense TEXT, cefr TEXT, added_at REAL,
+          PRIMARY KEY(user_id,norm_word));
+        CREATE TABLE IF NOT EXISTS activity (
+          user_id INTEGER, day TEXT, cards_count INTEGER DEFAULT 0,
+          PRIMARY KEY(user_id,day));
+        CREATE TABLE IF NOT EXISTS quiz_results (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, word TEXT,
+          correct INTEGER, created_at REAL);
+        CREATE TABLE IF NOT EXISTS feedback (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, word TEXT,
+          sense TEXT, snippet TEXT, status TEXT DEFAULT 'open',
+          created_at REAL, repair_note TEXT DEFAULT '');
         """)
         columns={row[1] for row in self.conn.execute("PRAGMA table_info(users)")}
         if "levels" not in columns:
@@ -69,4 +91,110 @@ class DB:
     def delivered(self,uid,day,slot,status):
         self.conn.execute("UPDATE deliveries SET status=? WHERE user_id=? AND day=? AND slot=?",(status,uid,day,slot))
         self.conn.commit()
+    def save_quiz(self,token,uid,answer,context,ttl,options,question,now=None,max_rows=500):
+        ts=time.time() if now is None else now
+        with self.conn:
+            self.conn.execute("DELETE FROM quizzes WHERE expires_at<=?",(ts,))
+            self.conn.execute(
+                "INSERT OR REPLACE INTO quizzes(token,user_id,answer,context,expires_at,options_json,question) VALUES (?,?,?,?,?,?,?)",
+                (token,uid,answer,context,ts+ttl,json.dumps(options,ensure_ascii=False),question))
+            self.conn.execute(
+                "DELETE FROM quizzes WHERE token NOT IN (SELECT token FROM quizzes ORDER BY expires_at DESC LIMIT ?)",
+                (max_rows,))
+    def get_quiz(self,token):
+        row=self.conn.execute("SELECT * FROM quizzes WHERE token=?",(token,)).fetchone()
+        if not row:
+            return None
+        return {
+            "token":row["token"],
+            "user_id":row["user_id"],
+            "answer":row["answer"],
+            "context":row["context"],
+            "expires_at":row["expires_at"],
+            "options":json.loads(row["options_json"]),
+            "question":row["question"],
+        }
+    def delete_quiz(self,token):
+        self.conn.execute("DELETE FROM quizzes WHERE token=?",(token,))
+        self.conn.commit()
+    def save_card_action(self,token,uid,word,sense,top_en,top_tr,cefr,snippet,now=None,max_rows=500):
+        ts=time.time() if now is None else now
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO card_actions(token,user_id,word,sense,top_en,top_tr,cefr,snippet,reported,created_at) VALUES (?,?,?,?,?,?,?,?,0,?)",
+                (token,uid,word,sense,top_en,top_tr,cefr,snippet[:400],ts))
+            self.conn.execute(
+                "DELETE FROM card_actions WHERE token NOT IN (SELECT token FROM card_actions ORDER BY created_at DESC LIMIT ?)",
+                (max_rows,))
+    def get_card_action(self,token):
+        row=self.conn.execute("SELECT * FROM card_actions WHERE token=?",(token,)).fetchone()
+        return dict(row) if row else None
+    def mark_feedback_reported(self,token):
+        with self.conn:
+            cur=self.conn.execute("UPDATE card_actions SET reported=1 WHERE token=? AND reported=0",(token,))
+            return cur.rowcount>0
+    def add_vocab(self,uid,word,translation="",sense="",cefr=""):
+        key=normalize(word)
+        if not key:
+            return False
+        with self.conn:
+            cur=self.conn.execute(
+                "INSERT OR IGNORE INTO vocab(user_id,norm_word,display_word,translation,sense,cefr,added_at) VALUES (?,?,?,?,?,?,?)",
+                (uid,key,word.strip(),translation.strip(),sense.strip(),cefr.strip(),time.time()))
+            return cur.rowcount>0
+    def remove_vocab(self,uid,word):
+        with self.conn:
+            cur=self.conn.execute("DELETE FROM vocab WHERE user_id=? AND norm_word=?",(uid,normalize(word)))
+            return cur.rowcount>0
+    def remove_vocab_by_rowid(self,uid,rowid):
+        with self.conn:
+            cur=self.conn.execute("DELETE FROM vocab WHERE user_id=? AND rowid=?",(uid,rowid))
+            return cur.rowcount>0
+    def has_vocab(self,uid,word):
+        return self.conn.execute(
+            "SELECT 1 FROM vocab WHERE user_id=? AND norm_word=?",(uid,normalize(word))).fetchone() is not None
+    def list_vocab(self,uid,limit=8,offset=0):
+        rows=self.conn.execute(
+            "SELECT rowid,norm_word,display_word,translation,sense,cefr,added_at FROM vocab WHERE user_id=? ORDER BY added_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            (uid,limit,offset)).fetchall()
+        return [dict(r) for r in rows]
+    def vocab_count(self,uid):
+        return self.conn.execute("SELECT count(*) FROM vocab WHERE user_id=?",(uid,)).fetchone()[0]
+    def record_activity(self,uid,day):
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO activity(user_id,day,cards_count) VALUES (?,?,1) ON CONFLICT(user_id,day) DO UPDATE SET cards_count=cards_count+1",
+                (uid,day))
+    def activity_days(self,uid):
+        rows=self.conn.execute("SELECT day FROM activity WHERE user_id=? ORDER BY day DESC",(uid,)).fetchall()
+        return [r[0] for r in rows]
+    def record_quiz_result(self,uid,word,correct):
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO quiz_results(user_id,word,correct,created_at) VALUES (?,?,?,?)",
+                (uid,word,int(bool(correct)),time.time()))
+    def quiz_stats(self,uid):
+        row=self.conn.execute(
+            "SELECT count(*), coalesce(sum(correct),0) FROM quiz_results WHERE user_id=?",(uid,)).fetchone()
+        return int(row[0]),int(row[1])
+    def add_feedback(self,uid,word,sense,snippet):
+        with self.conn:
+            cur=self.conn.execute(
+                "INSERT INTO feedback(user_id,word,sense,snippet,status,created_at,repair_note) VALUES (?,?,?,?, 'open', ?, '')",
+                (uid,word,sense,snippet[:400],time.time()))
+            return int(cur.lastrowid)
+    def update_feedback(self,feedback_id,status,repair_note=""):
+        with self.conn:
+            cur=self.conn.execute(
+                "UPDATE feedback SET status=?, repair_note=? WHERE id=?",(status,repair_note[:300],feedback_id))
+            return cur.rowcount>0
+    def list_feedback(self,limit=15,only_open=False):
+        where="WHERE status!='resolved'" if only_open else ""
+        rows=self.conn.execute(
+            f"SELECT * FROM feedback {where} ORDER BY id DESC LIMIT ?",(limit,)).fetchall()
+        return [dict(r) for r in rows]
+    def feedback_counts(self):
+        row=self.conn.execute(
+            "SELECT count(*), coalesce(sum(CASE WHEN status!='resolved' THEN 1 ELSE 0 END),0) FROM feedback").fetchone()
+        return int(row[0]),int(row[1])
 

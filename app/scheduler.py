@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 from .db import normalize
 from .schema import Card, Collection
 from .render import render_result
+from .cards import prepare_card_interaction, user_today
 from .llm import ModelError
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
 log=logging.getLogger(__name__)
@@ -41,8 +42,17 @@ async def deliver(bot,db,model,user,day):
             if not db.claim(uid,day,slot,word):
                 break
             try:
-                for text in render_result(card,fresh["translation"],fresh["levels"].split(",")):
-                    await bot.send_message(uid,text,parse_mode="HTML")
+                active=fresh["levels"].split(",")
+                messages=render_result(card,fresh["translation"],active)
+                markup=prepare_card_interaction(db,uid,word,card,active)
+                for index,text in enumerate(messages):
+                    await bot.send_message(
+                        uid,
+                        text,
+                        parse_mode="HTML",
+                        reply_markup=markup if index==len(messages)-1 else None,
+                    )
+                db.record_activity(uid,user_today(fresh))
                 db.delivered(uid,day,slot,"sent")
             except TelegramForbiddenError:
                 db.update(uid,daily=0)

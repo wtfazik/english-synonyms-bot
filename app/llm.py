@@ -5,6 +5,18 @@ import time
 import httpx
 from .schema import parse_result
 from .prompts import SYSTEM, DAILY
+LEVELS=("A1","A2","B1","B2","C1","C2")
+
+def effective_level(user):
+    chosen=[lv for lv in LEVELS if lv in (user.get("levels") or "").split(",")]
+    if len(chosen)==len(LEVELS):
+        return "mixed"
+    if len(chosen)==1:
+        return chosen[0]
+    if chosen:
+        return f"{chosen[0]}–{chosen[-1]}"
+    return user.get("level") or "B1"
+
 class ModelError(Exception):
     pass
 class Gemini:
@@ -62,18 +74,37 @@ class Gemini:
     async def models(self):
         self.check()
         try:
-            names=[]
-            page=None
-            while True:
-                r=await self.client.get("models",params={"pageSize":100,**({"pageToken":page} if page else {})},
-                    headers={"x-goog-api-key":self.keys[self.active_key]})
-                self.status(r)
-                body=r.json()
-                names.extend(m["name"].removeprefix("models/") for m in body.get("models",[])
-                             if "generateContent" in m.get("supportedGenerationMethods",[]))
-                page=body.get("nextPageToken")
-                if not page:
-                    return names
+            for offset in range(len(self.keys)):
+                index=(self.active_key+offset)%len(self.keys)
+                if time.monotonic()<self.key_until[index]:
+                    continue
+                names=[]
+                page=None
+                failed_key=False
+                while True:
+                    r=await self.client.get("models",params={"pageSize":100,**({"pageToken":page} if page else {})},
+                        headers={"x-goog-api-key":self.keys[index]})
+                    if r.status_code==429:
+                        self.key_until[index]=time.monotonic()+self.quota_cooldown(r)
+                        if len(self.keys)==1:
+                            self.status(r)
+                        failed_key=True
+                        break
+                    if r.status_code in (401,403):
+                        self.key_until[index]=time.monotonic()+3600
+                        failed_key=True
+                        break
+                    self.status(r)
+                    body=r.json()
+                    names.extend(m["name"].removeprefix("models/") for m in body.get("models",[])
+                                 if "generateContent" in m.get("supportedGenerationMethods",[]))
+                    page=body.get("nextPageToken")
+                    if not page:
+                        self.active_key=index
+                        return names
+                if failed_key:
+                    continue
+            raise ModelError("Все настроенные ключи Gemini временно недоступны или достигли лимита. Ключи одного проекта делят квоту.")
         except (httpx.HTTPError,ValueError,KeyError):
             raise ModelError("Не удалось получить список моделей.") from None
     async def raw(self,system,payload):
@@ -124,11 +155,12 @@ class Gemini:
             return "".join(p.get("text","") for p in c["content"]["parts"] if not p.get("thought"))
         except (httpx.HTTPError,ValueError,KeyError,IndexError):
             raise ModelError("Не удалось получить ответ Gemini. Попробуйте позже.") from None
-    async def card(self,word,user,sense=None):
+    async def card(self,word,user,sense=None,correction=None):
+        extra=f"\n{correction}" if correction else ""
         async with self.lock:
             for attempt in range(2):
-                raw=await self.raw(SYSTEM+("\nСтрого соблюдай поля JSON." if attempt else ""),
-                    {"word":word,"sense":sense,"level":user["level"],"levels":user.get("levels",""),"topics":user["topics"]})
+                raw=await self.raw(SYSTEM+extra+("\nСтрого соблюдай поля JSON." if attempt else ""),
+                    {"word":word,"sense":sense,"level":effective_level(user),"levels":user.get("levels",""),"topics":user["topics"]})
                 try:
                     return parse_result(raw)
                 except ValueError:
@@ -136,7 +168,7 @@ class Gemini:
         raise ModelError("Модель дважды вернула некорректную карточку. Попробуйте уточнить слово.")
     async def candidates(self,user,exclude):
         async with self.lock:
-            raw=await self.raw(DAILY,{"level":user["level"],"levels":user.get("levels",""),"topics":user["topics"],"exclude":exclude[-200:]})
+            raw=await self.raw(DAILY,{"level":effective_level(user),"levels":user.get("levels",""),"topics":user["topics"],"exclude":exclude[-200:]})
         try:
             words=json.loads(raw)["words"]
             if not isinstance(words,list) or not all(isinstance(w,str) and 0<len(w.strip())<=100 for w in words):
