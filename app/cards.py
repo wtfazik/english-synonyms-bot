@@ -6,9 +6,37 @@ import secrets
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiogram.types import CopyTextButton, DisabledButton, InlineKeyboardButton, InlineKeyboardMarkup
+from .db import normalize
 from .render import contains_word, select_main_card, short
+from .schema import Card, Collection, parse_result
 
 QUIZ_TTL_SECONDS = 7 * 24 * 3600
+CACHE_TTL_SECONDS = 14 * 24 * 3600
+
+
+def card_cache_key(word, user, sense=None):
+    levels = ",".join(sorted(x for x in (user.get("levels") or "").split(",") if x))
+    topics = normalize(user.get("topics") or "")
+    sense_norm = normalize(sense or "")
+    return f"v1|{normalize(word)}|{sense_norm}|{levels}|{topics}"
+
+
+async def fetch_card_cached(db, model, word, user, sense=None):
+    key = card_cache_key(word, user, sense)
+    cached = db.get_cached_card(key)
+    if cached:
+        try:
+            parsed = parse_result(cached)
+            stats = getattr(model, "stats", None)
+            if isinstance(stats, dict):
+                stats["cache_hits"] = stats.get("cache_hits", 0) + 1
+            return parsed
+        except ValueError:
+            pass
+    result = await model.card(word, user, sense)
+    if isinstance(result, (Card, Collection)):
+        db.save_cached_card(key, result.model_dump_json(), ttl=CACHE_TTL_SECONDS)
+    return result
 
 
 def user_today(user, now=None):

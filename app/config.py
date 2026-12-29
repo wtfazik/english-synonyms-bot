@@ -13,6 +13,7 @@ class Config:
     cooldown: int
     timeout: int
     keys: tuple[str,...] = ()
+    fallback_models: tuple[str,...] = ()
 
 def load_config():
     load_dotenv()
@@ -29,11 +30,16 @@ def load_config():
         ordered=slots[active_key-1:]+slots[:active_key-1]
         keys=tuple(dict.fromkeys(value for value in ordered if value))
         key=keys[0] if keys else ""
+        fallbacks=tuple(dict.fromkeys(
+            x.strip().removeprefix("models/")
+            for x in os.getenv("GEMINI_FALLBACK_MODELS","").split(",")
+            if x.strip()
+        ))
         return Config(os.getenv("TELEGRAM_BOT_TOKEN",""), admins,
             key, os.getenv("GEMINI_MODEL",""),
             os.getenv("ALLOW_EXTERNAL_AI","false").lower()=="true",
             os.getenv("DATABASE_PATH","data/bot.sqlite3"),
             max(1,int(os.getenv("REQUEST_COOLDOWN_SECONDS","15"))),
-            max(5,int(os.getenv("MODEL_TIMEOUT_SECONDS","90"))), keys)
+            max(5,int(os.getenv("MODEL_TIMEOUT_SECONDS","90"))), keys, fallbacks)
     except ValueError:
         raise ValueError("Проверьте числовые значения в .env.") from None

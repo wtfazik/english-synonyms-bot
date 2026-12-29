@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from .db import normalize
 from .schema import Card, Collection
 from .render import render_result
-from .cards import prepare_card_interaction, user_today
+from .cards import fetch_card_cached, prepare_card_interaction, user_today
 from .llm import ModelError
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
 log=logging.getLogger(__name__)
@@ -30,7 +30,7 @@ async def deliver(bot,db,model,user,day):
             if key in seen:
                 continue
             seen.add(key)
-            card=await model.card(word,user)
+            card=await fetch_card_cached(db,model,word,user)
             if not isinstance(card,(Card,Collection)):
                 continue
             # Recheck revocation/settings after generation.

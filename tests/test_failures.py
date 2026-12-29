@@ -148,4 +148,93 @@ class FailureTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(used,["one","two"])
         finally:
             await model.client.aclose()
+    async def test_503_fails_over_to_next_key(self):
+        model=Gemini(replace(CFG,external=True,key="one",keys=("one","two"),model="primary-flash-lite"))
+        used=[]
+        def handler(request):
+            key=request.headers["x-goog-api-key"]
+            used.append(key)
+            if key=="one":
+                return httpx.Response(503,json={"error":{"message":"overloaded"}})
+            return httpx.Response(200,json={"candidates":[{"finishReason":"STOP",
+                "content":{"parts":[{"text":json.dumps(DATA,ensure_ascii=False)}]}}]})
+        await model.client.aclose()
+        model.client=httpx.AsyncClient(base_url="https://example.test/",transport=httpx.MockTransport(handler))
+        try:
+            from unittest.mock import patch
+            with patch("app.llm.asyncio.sleep",new_callable=AsyncMock):
+                result=await model.card("цель",{"level":"B1","topics":""})
+            self.assertEqual(result.words[0].en,"goal")
+            self.assertIn("two",used)
+            self.assertGreaterEqual(model.stats["failovers_key"],1)
+            status_text=json.dumps(model.key_status())
+            self.assertNotIn("one",status_text)
+            self.assertNotIn("two",status_text)
+        finally:
+            await model.client.aclose()
+    async def test_503_discovers_and_uses_safe_fallback_model(self):
+        model=Gemini(replace(CFG,external=True,key="secret-k1",keys=("secret-k1",),model="gemini-3.5-flash-lite"))
+        requested_paths=[]
+        def handler(request):
+            requested_paths.append(request.url.path)
+            if request.url.path.endswith("/models"):
+                return httpx.Response(200,json={"models":[
+                    {"name":"models/gemini-3.5-pro","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-3.5-flash-tts","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-3.1-flash-lite","supportedGenerationMethods":["generateContent"]},
+                ]})
+            if "gemini-3.5-flash-lite" in request.url.path:
+                return httpx.Response(503,json={"error":{"message":"overloaded"}})
+            if "gemini-3.1-flash-lite" in request.url.path:
+                return httpx.Response(200,json={"candidates":[{"finishReason":"STOP",
+                    "content":{"parts":[{"text":json.dumps(DATA,ensure_ascii=False)}]}}]})
+            return httpx.Response(404,json={})
+        await model.client.aclose()
+        model.client=httpx.AsyncClient(base_url="https://example.test/",transport=httpx.MockTransport(handler))
+        try:
+            from unittest.mock import patch
+            with patch("app.llm.asyncio.sleep",new_callable=AsyncMock):
+                result=await model.card("цель",{"level":"B1","topics":""})
+            self.assertEqual(result.words[0].en,"goal")
+            self.assertTrue(any("gemini-3.1-flash-lite" in p for p in requested_paths))
+            self.assertFalse(any("gemini-3.5-pro" in p or "tts" in p for p in requested_paths))
+            self.assertGreaterEqual(model.stats["failovers_model"],1)
+        finally:
+            await model.client.aclose()
+    async def test_configured_fallback_skips_incompatible_400_model(self):
+        model=Gemini(replace(CFG,external=True,key="k1",keys=("k1",),model="gemini-3.5-flash-lite",
+            fallback_models=("broken-flash","good-flash-lite")))
+        def handler(request):
+            if "gemini-3.5-flash-lite" in request.url.path:
+                return httpx.Response(503,json={"error":{"message":"overloaded"}})
+            if "broken-flash" in request.url.path:
+                return httpx.Response(400,json={"error":{"message":"unsupported"}})
+            if "good-flash-lite" in request.url.path:
+                return httpx.Response(200,json={"candidates":[{"finishReason":"STOP",
+                    "content":{"parts":[{"text":json.dumps(DATA,ensure_ascii=False)}]}}]})
+            return httpx.Response(404,json={})
+        await model.client.aclose()
+        model.client=httpx.AsyncClient(base_url="https://example.test/",transport=httpx.MockTransport(handler))
+        try:
+            from unittest.mock import patch
+            with patch("app.llm.asyncio.sleep",new_callable=AsyncMock):
+                result=await model.card("цель",{"level":"B1","topics":""})
+            self.assertEqual(result.words[0].en,"goal")
+        finally:
+            await model.client.aclose()
+    async def test_pick_fallback_models_filters_unsafe_and_ranks_stable_lite_first(self):
+        from app.llm import pick_fallback_models
+        picks=pick_fallback_models(
+            [
+                "gemini-3.5-flash-lite",
+                "gemini-3.5-pro",
+                "gemini-3.5-flash-preview-tts",
+                "gemini-2.5-flash-preview",
+                "gemini-3.6-flash",
+                "gemini-3.1-flash-lite",
+                "gemini-embedding-exp",
+            ],
+            "gemini-3.5-flash-lite",
+        )
+        self.assertEqual(picks,("gemini-3.1-flash-lite","gemini-3.6-flash","gemini-2.5-flash-preview"))
 

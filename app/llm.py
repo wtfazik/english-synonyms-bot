@@ -1,11 +1,15 @@
 import asyncio
 import json
+import logging
+import random
 import re
 import time
 import httpx
 from .schema import parse_result
 from .prompts import SYSTEM, DAILY
+log=logging.getLogger(__name__)
 LEVELS=("A1","A2","B1","B2","C1","C2")
+UNSAFE_FALLBACK_TOKENS=("tts","image","audio","embedding","live","video","veo","imagen","robotics","computer-use","learnlm","pro","ultra","deep","thinking","customtools","native-audio","gemma","aqa","lyria")
 
 def effective_level(user):
     chosen=[lv for lv in LEVELS if lv in (user.get("levels") or "").split(",")]
@@ -17,6 +21,34 @@ def effective_level(user):
         return f"{chosen[0]}–{chosen[-1]}"
     return user.get("level") or "B1"
 
+def pick_fallback_models(available, primary, configured=()):
+    primary=primary.removeprefix("models/")
+    ordered=[]
+    for name in configured:
+        clean=name.removeprefix("models/").strip()
+        if clean and clean!=primary and clean not in ordered:
+            ordered.append(clean)
+    discovered=[]
+    for raw_name in available:
+        name=raw_name.removeprefix("models/").strip()
+        low=name.casefold()
+        if not name or name==primary or name in ordered:
+            continue
+        if not low.startswith("gemini-") or "flash" not in low:
+            continue
+        if any(tok in low for tok in UNSAFE_FALLBACK_TOKENS):
+            continue
+        # Prefer stable flash-lite over flash, avoid preview/exp when stable exists.
+        is_lite=0 if "flash-lite" in low else 1
+        is_preview=1 if any(tag in low for tag in ("preview","exp")) else 0
+        # Prefer newer numeric series first (e.g. 3.5, 3.1, 2.5).
+        m=re.search(r"gemini-(\d+(?:\.\d+)?)",low)
+        ver=float(m.group(1)) if m else 0.0
+        discovered.append((is_preview,is_lite,-ver,name))
+    discovered.sort()
+    ordered.extend(item[3] for item in discovered[:3])
+    return tuple(ordered)
+
 class ModelError(Exception):
     pass
 class Gemini:
@@ -26,8 +58,37 @@ class Gemini:
         self.keys=config.keys or ((config.key,) if config.key else ())
         self.key_until=[0.0]*len(self.keys)
         self.active_key=0
+        self.model_until={}
+        self._discovered_fallbacks=()
+        self._discovered_at=None
+        self.stats={
+            "requests":0,
+            "retries_5xx":0,
+            "errors_503":0,
+            "errors_429":0,
+            "errors_auth":0,
+            "failovers_key":0,
+            "failovers_model":0,
+            "cache_hits":0,
+            "last_model":config.model.removeprefix("models/"),
+            "last_error":"",
+        }
         self.client=httpx.AsyncClient(base_url="https://generativelanguage.googleapis.com/v1beta/",
             timeout=config.timeout, follow_redirects=False)
+    def key_status(self):
+        now=time.monotonic()
+        return [
+            {
+                "slot":idx+1,
+                "active":idx==self.active_key,
+                "cooldown_s":max(0,round(self.key_until[idx]-now)),
+            }
+            for idx in range(len(self.keys))
+        ]
+    def fallback_models(self):
+        primary=self.config.model.removeprefix("models/")
+        configured=getattr(self.config,"fallback_models",()) or ()
+        return pick_fallback_models(self._discovered_fallbacks,primary,configured)
     def check(self):
         if not self.config.external:
             raise ModelError("Передача в Gemini выключена. В .env нужен ALLOW_EXTERNAL_AI=true.")
@@ -86,12 +147,14 @@ class Gemini:
                         headers={"x-goog-api-key":self.keys[index]})
                     if r.status_code==429:
                         self.key_until[index]=time.monotonic()+self.quota_cooldown(r)
+                        self.stats["errors_429"]+=1
                         if len(self.keys)==1:
                             self.status(r)
                         failed_key=True
                         break
                     if r.status_code in (401,403):
                         self.key_until[index]=time.monotonic()+3600
+                        self.stats["errors_auth"]+=1
                         failed_key=True
                         break
                     self.status(r)
@@ -101,60 +164,164 @@ class Gemini:
                     page=body.get("nextPageToken")
                     if not page:
                         self.active_key=index
+                        self._discovered_fallbacks=tuple(names)
+                        self._discovered_at=time.monotonic()
                         return names
                 if failed_key:
                     continue
             raise ModelError("Все настроенные ключи Gemini временно недоступны или достигли лимита. Ключи одного проекта делят квоту.")
         except (httpx.HTTPError,ValueError,KeyError):
             raise ModelError("Не удалось получить список моделей.") from None
+    async def _discover_fallbacks(self,primary):
+        configured=getattr(self.config,"fallback_models",()) or ()
+        if self._discovered_at is None or time.monotonic()-self._discovered_at>3600:
+            try:
+                await self.models()
+            except ModelError:
+                pass
+        return pick_fallback_models(self._discovered_fallbacks,primary,configured)
+    async def _call_model(self,model,body):
+        last_response=None
+        saw_transient=False
+        saw_network=False
+        tried_keys=0
+        attempts_budget=3 if len(self.keys)==1 else 2
+        for offset in range(len(self.keys)):
+            index=(self.active_key+offset)%len(self.keys)
+            if time.monotonic()<self.key_until[index]:
+                continue
+            if tried_keys>0:
+                self.stats["failovers_key"]+=1
+            tried_keys+=1
+            max_attempts=attempts_budget if tried_keys==1 else 1
+            r=None
+            network_failed=False
+            for attempt in range(max_attempts):
+                try:
+                    self.stats["requests"]+=1
+                    r=await self.client.post(f"models/{model}:generateContent",json=body,
+                        headers={"x-goog-api-key":self.keys[index]})
+                except (httpx.TimeoutException,httpx.ConnectError):
+                    saw_network=True
+                    network_failed=True
+                    self.stats["retries_5xx"]+=1
+                    self.stats["last_error"]="timeout/connect"
+                    if attempt<max_attempts-1:
+                        await asyncio.sleep(0.7*(attempt+1)+random.uniform(0,0.25))
+                        continue
+                    break
+                except httpx.HTTPError:
+                    self.stats["last_error"]="http_error"
+                    raise ModelError("Не удалось соединиться с Gemini. Попробуйте позже.") from None
+                if r.status_code in (500,502,503,504):
+                    saw_transient=True
+                    last_response=r
+                    self.stats["retries_5xx"]+=1
+                    if r.status_code==503:
+                        self.stats["errors_503"]+=1
+                    self.stats["last_error"]=f"HTTP {r.status_code} ({model})"
+                    if attempt<max_attempts-1:
+                        await asyncio.sleep(0.7*(attempt+1)+random.uniform(0,0.25))
+                        continue
+                    break
+                break
+            if network_failed:
+                if len(self.keys)>1 and offset<len(self.keys)-1:
+                    await asyncio.sleep(0.35+random.uniform(0,0.2))
+                    continue
+                break
+            if r is None:
+                continue
+            if r.status_code in (500,502,503,504):
+                if len(self.keys)>1 and offset<len(self.keys)-1:
+                    await asyncio.sleep(0.35+random.uniform(0,0.2))
+                    continue
+                break
+            if r.status_code==429:
+                self.stats["errors_429"]+=1
+                self.stats["last_error"]=f"HTTP 429 ({model})"
+                self.key_until[index]=time.monotonic()+self.quota_cooldown(r)
+                if len(self.keys)==1:
+                    self.status(r)
+                continue
+            if r.status_code in (401,403):
+                self.stats["errors_auth"]+=1
+                self.stats["last_error"]=f"HTTP {r.status_code}"
+                self.key_until[index]=time.monotonic()+3600
+                continue
+            self.active_key=index
+            self.stats["last_model"]=model
+            self.stats["last_error"]=""
+            return r,False,False
+        if tried_keys==0:
+            return None,False,False
+        return last_response,saw_transient,saw_network
     async def raw(self,system,payload):
         self.check()
-        model=self.config.model.removeprefix("models/")
-        if not model or not all(c.isalnum() or c in "-._" for c in model):
+        primary=self.config.model.removeprefix("models/")
+        if not primary or not all(c.isalnum() or c in "-._" for c in primary):
             raise ModelError("Укажите корректный GEMINI_MODEL в .env.")
         body={
-                "systemInstruction":{"parts":[{"text":system}]},
-                "contents":[{"role":"user","parts":[{"text":json.dumps(payload,ensure_ascii=False)}]}],
-                "generationConfig":{"temperature":0.2,"maxOutputTokens":6000,"responseMimeType":"application/json"}}
-        for offset in range(len(self.keys)):
-          index=(self.active_key+offset)%len(self.keys)
-          if time.monotonic()<self.key_until[index]:
-            continue
-          for attempt in range(3):
-            try:
-                r=await self.client.post(f"models/{model}:generateContent",json=body,
-                    headers={"x-goog-api-key":self.keys[index]})
-            except (httpx.TimeoutException,httpx.ConnectError):
-                if attempt<2:
-                    await asyncio.sleep(1+attempt)
-                    continue
-                raise ModelError("Gemini не ответил после повторных попыток. Попробуйте позже.") from None
-            except httpx.HTTPError:
-                raise ModelError("Не удалось соединиться с Gemini. Попробуйте позже.") from None
-            if r.status_code in (500,502,503,504) and attempt<2:
-                await asyncio.sleep(1+attempt)
+            "systemInstruction":{"parts":[{"text":system}]},
+            "contents":[{"role":"user","parts":[{"text":json.dumps(payload,ensure_ascii=False)}]}],
+            "generationConfig":{"temperature":0.2,"maxOutputTokens":6000,"responseMimeType":"application/json"},
+        }
+        now=time.monotonic()
+        configured=getattr(self.config,"fallback_models",()) or ()
+        ordered_models=[primary]+[m for m in configured if m!=primary]
+        # Include previously discovered healthy fallbacks so cooled-down primary is skipped quickly.
+        for fb in pick_fallback_models(self._discovered_fallbacks,primary,configured):
+            if fb not in ordered_models:
+                ordered_models.append(fb)
+        # Try healthy (non-cooled) models first; keep cooled models as a last resort.
+        ready=[m for m in ordered_models if now>=self.model_until.get(m,0.0)]
+        cooled=[m for m in ordered_models if now<self.model_until.get(m,0.0)]
+        candidates=ready+cooled if ready else ordered_models
+
+        discovered_once=False
+        last_response=None
+        saw_transient=False
+        saw_network=False
+        index=0
+        while index<len(candidates):
+            model=candidates[index]
+            index+=1
+            if not model or not all(c.isalnum() or c in "-._" for c in model):
                 continue
+            if model!=primary:
+                self.stats["failovers_model"]+=1
+                log.warning("Gemini failover to fallback model %s",model)
+            r,transient,network=await self._call_model(model,body)
+            if r is not None and r.status_code not in (500,502,503,504):
+                if model!=primary and r.status_code in (400,404):
+                    self.model_until[model]=time.monotonic()+3600
+                    continue
+                try:
+                    self.status(r)
+                    c=r.json().get("candidates",[])[0]
+                    if c.get("finishReason")!="STOP":
+                        raise ModelError("Модель не завершила ответ. Попробуйте уточнить слово.")
+                    return "".join(p.get("text","") for p in c["content"]["parts"] if not p.get("thought"))
+                except (httpx.HTTPError,ValueError,KeyError,IndexError):
+                    raise ModelError("Не удалось получить ответ Gemini. Попробуйте позже.") from None
+            if transient or network:
+                saw_transient=saw_transient or transient
+                saw_network=saw_network or network
+                last_response=r if r is not None else last_response
+                self.model_until[model]=time.monotonic()+60
+                if not discovered_once:
+                    discovered_once=True
+                    for extra_model in await self._discover_fallbacks(primary):
+                        if extra_model not in candidates:
+                            candidates.append(extra_model)
+                continue
+            # All keys were 429/401/403 (no transient 5xx): stop immediately without extra calls.
             break
-          if r.status_code==429:
-              self.key_until[index]=time.monotonic()+self.quota_cooldown(r)
-              if len(self.keys)==1:
-                  self.status(r)
-              continue
-          if r.status_code in (401,403):
-              self.key_until[index]=time.monotonic()+3600
-              continue
-          self.active_key=index
-          break
-        else:
-            raise ModelError("Все настроенные ключи Gemini временно недоступны или достигли лимита. Ключи одного проекта делят квоту.")
-        try:
-            self.status(r)
-            c=r.json().get("candidates",[])[0]
-            if c.get("finishReason")!="STOP":
-                raise ModelError("Модель не завершила ответ. Попробуйте уточнить слово.")
-            return "".join(p.get("text","") for p in c["content"]["parts"] if not p.get("thought"))
-        except (httpx.HTTPError,ValueError,KeyError,IndexError):
-            raise ModelError("Не удалось получить ответ Gemini. Попробуйте позже.") from None
+        if saw_transient and last_response is not None:
+            self.status(last_response)
+        if saw_network:
+            raise ModelError("Gemini не ответил после повторных попыток. Попробуйте позже.")
+        raise ModelError("Все настроенные ключи Gemini временно недоступны или достигли лимита. Ключи одного проекта делят квоту.")
     async def card(self,word,user,sense=None,correction=None):
         extra=f"\n{correction}" if correction else ""
         async with self.lock:

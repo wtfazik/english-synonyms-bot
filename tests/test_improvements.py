@@ -233,7 +233,8 @@ class FeatureIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.send(1, "/progress")
         progress_msg = [m for m in self.bot.sent if type(m).__name__ == "SendMessage" and "Ваш прогресс" in m.text][-1]
         self.assertIn("Квизы:", progress_msg.text)
-        self.assertIn("Серия: 1 дн.", progress_msg.text)
+        self.assertIn("1 дн.", progress_msg.text)
+        self.assertIn("XP", progress_msg.text)
 
     async def test_daily_delivery_attaches_card_buttons_and_records_activity(self):
         self.db.update(1, timezone="UTC", send_time="00:00", word_count=1)
@@ -317,3 +318,74 @@ class FeatureIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.bot.__call__ = flaky
         await self.press(1, "lv:B1")
         self.assertNotIn("B1", self.db.user(1)["levels"])
+
+    async def test_card_cache_skips_second_model_call(self):
+        self.model.stats = {"cache_hits": 0}
+        await self.send(1, "цель")
+        await self.send(1, "цель")
+        self.model.card.assert_awaited_once()
+        self.assertEqual(self.model.stats["cache_hits"], 1)
+
+    async def test_admin_inline_panel_navigation_and_non_admin_guard(self):
+        self.db.update(2, allowed=0, requested=100)
+        self.db.add_feedback(2, "hot", "горячий", "hot | warm")
+        self.model.models.return_value = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+        self.model.key_status = lambda: [{"slot": 1, "active": True, "cooldown_s": 0}]
+        self.model.fallback_models = lambda: ("gemini-3.1-flash-lite",)
+        self.model.stats = {"requests": 5, "cache_hits": 2, "errors_503": 1, "failovers_model": 1, "last_model": "gemini-3.1-flash-lite"}
+
+        # Non-admin must be blocked from inline admin callbacks.
+        await self.press(2, "adm:home")
+        await self.press(2, "adm:uact:allow:2:0")
+        self.assertFalse(self.db.user(2)["allowed"])
+
+        # Admin opens panel and navigates tabs.
+        await self.send(1, "/admin")
+        panel = [m for m in self.bot.sent if type(m).__name__ == "SendMessage" and "Админ-панель" in m.text][-1]
+        self.assertIsNotNone(self.find_button(panel.reply_markup, "Статистика"))
+        self.assertIsNotNone(self.find_button(panel.reply_markup, "Заявки (1)"))
+        self.assertIsNotNone(self.find_button(panel.reply_markup, "Ошибки (1)"))
+        self.assertIsNotNone(self.find_button(panel.reply_markup, "Пользователи"))
+
+        await self.press(1, "adm:stats")
+        await self.press(1, "adm:health")
+        await self.press(1, "adm:users:0")
+        await self.press(1, "adm:u:2:0")
+        await self.press(1, "adm:uact:pause:2:0")
+        self.assertEqual(self.db.user(2)["daily"], 0)
+        await self.press(1, "adm:fb")
+        await self.press(1, "admfb:1:panel")
+        self.assertEqual(self.db.list_feedback()[0]["status"], "resolved")
+        await self.press(1, "adm:reqs")
+        edits = [m for m in self.bot.sent if type(m).__name__ == "EditMessageText"]
+        self.assertTrue(any("Диагностика".lower() in m.text.lower() or "Статистика и диагностика" in m.text for m in edits))
+        self.assertTrue(any("gemini-3.1-flash-lite" in m.text for m in edits))
+
+    async def test_progress_hub_badges_flashcard_and_vocab_blitz_quiz(self):
+        from app.progress import best_streak, compute_xp, progress_bar, rank_info, week_strip
+        self.assertEqual(progress_bar(2, 4, width=4), "▓▓░░")
+        self.assertEqual(best_streak(["2026-12-01", "2026-12-02", "2026-12-05"]), 2)
+        self.assertEqual(len(week_strip(["2026-12-29"], "2026-12-29").split()), 7)
+        self.assertEqual(compute_xp(studied=2, saved=2, answered=3, correct=2), 65)
+        self.assertEqual(rank_info(120)[0], "🔎 Любопытный")
+
+        self.db.add_vocab(1, "goal", "цель", "желаемый результат", "B1")
+        self.db.add_vocab(1, "aim", "намерение", "направленность", "B1")
+        await self.send(1, "/progress")
+        prog = [m for m in self.bot.sent if type(m).__name__ == "SendMessage" and "Ваш прогресс" in m.text][-1]
+        self.assertIsNotNone(self.find_button(prog.reply_markup, "Блиц-квиз"))
+        self.assertIsNotNone(self.find_button(prog.reply_markup, "Карточка"))
+        self.assertIsNotNone(self.find_button(prog.reply_markup, "Бейджи"))
+
+        await self.press(1, "prog:badges")
+        await self.press(1, "prog:flash:0")
+        flash = [m for m in self.bot.sent if type(m).__name__ == "EditMessageText" and "<tg-spoiler>" in m.text][-1]
+        remember_btn = self.find_button(flash.reply_markup, "Помню")
+        await self.press(1, remember_btn.callback_data)
+        self.assertEqual(self.db.quiz_stats(1), (1, 1))
+
+        await self.press(1, "prog:quiz")
+        quiz_msg = [m for m in self.bot.sent if type(m).__name__ == "EditMessageText" and "Блиц-квиз из словаря" in m.text][-1]
+        opt_btn = quiz_msg.reply_markup.inline_keyboard[0][0]
+        await self.press(1, opt_btn.callback_data)
+        self.assertEqual(self.db.quiz_stats(1)[0], 2)

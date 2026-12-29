@@ -46,6 +46,9 @@ class DB:
           id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, word TEXT,
           sense TEXT, snippet TEXT, status TEXT DEFAULT 'open',
           created_at REAL, repair_note TEXT DEFAULT '');
+        CREATE TABLE IF NOT EXISTS card_cache (
+          cache_key TEXT PRIMARY KEY, payload_json TEXT,
+          expires_at REAL, created_at REAL);
         """)
         columns={row[1] for row in self.conn.execute("PRAGMA table_info(users)")}
         if "levels" not in columns:
@@ -197,4 +200,60 @@ class DB:
         row=self.conn.execute(
             "SELECT count(*), coalesce(sum(CASE WHEN status!='resolved' THEN 1 ELSE 0 END),0) FROM feedback").fetchone()
         return int(row[0]),int(row[1])
+    def get_cached_card(self,cache_key,now=None):
+        ts=time.time() if now is None else now
+        row=self.conn.execute(
+            "SELECT payload_json FROM card_cache WHERE cache_key=? AND expires_at>?",(cache_key,ts)).fetchone()
+        return row[0] if row else None
+    def save_cached_card(self,cache_key,payload_json,ttl=14*86400,now=None,max_rows=1000):
+        ts=time.time() if now is None else now
+        with self.conn:
+            self.conn.execute("DELETE FROM card_cache WHERE expires_at<=?",(ts,))
+            self.conn.execute(
+                "INSERT OR REPLACE INTO card_cache(cache_key,payload_json,expires_at,created_at) VALUES (?,?,?,?)",
+                (cache_key,payload_json,ts+ttl,ts))
+            self.conn.execute(
+                "DELETE FROM card_cache WHERE cache_key NOT IN (SELECT cache_key FROM card_cache ORDER BY created_at DESC LIMIT ?)",
+                (max_rows,))
+    def today_cards(self,uid,day):
+        row=self.conn.execute(
+            "SELECT cards_count FROM activity WHERE user_id=? AND day=?",(uid,day)).fetchone()
+        return int(row[0]) if row else 0
+    def next_quiz(self,uid,now=None):
+        ts=time.time() if now is None else now
+        row=self.conn.execute(
+            "SELECT * FROM quizzes WHERE user_id=? AND expires_at>? ORDER BY expires_at DESC LIMIT 1",
+            (uid,ts)).fetchone()
+        if not row:
+            return None
+        return {
+            "token":row["token"],
+            "user_id":row["user_id"],
+            "answer":row["answer"],
+            "context":row["context"],
+            "expires_at":row["expires_at"],
+            "options":json.loads(row["options_json"]),
+            "question":row["question"],
+        }
+    def all_vocab(self,uid,limit=100):
+        rows=self.conn.execute(
+            "SELECT rowid,norm_word,display_word,translation,sense,cefr,added_at FROM vocab WHERE user_id=? ORDER BY added_at DESC, rowid DESC LIMIT ?",
+            (uid,limit)).fetchall()
+        return [dict(r) for r in rows]
+    def vocab_by_rowid(self,uid,rowid):
+        row=self.conn.execute(
+            "SELECT rowid,norm_word,display_word,translation,sense,cefr,added_at FROM vocab WHERE user_id=? AND rowid=?",
+            (uid,rowid)).fetchone()
+        return dict(row) if row else None
+    def users_page(self,limit=6,offset=0):
+        rows=self.conn.execute("SELECT * FROM users ORDER BY id LIMIT ? OFFSET ?",(limit,offset)).fetchall()
+        return [dict(r) for r in rows]
+    def user_count(self):
+        return int(self.conn.execute("SELECT count(*) FROM users").fetchone()[0])
+    def pending_requests(self,limit=5):
+        rows=self.conn.execute(
+            "SELECT * FROM users WHERE requested>0 AND allowed=0 ORDER BY requested DESC LIMIT ?",(limit,)).fetchall()
+        return [dict(r) for r in rows]
+    def pending_request_count(self):
+        return int(self.conn.execute("SELECT count(*) FROM users WHERE requested>0 AND allowed=0").fetchone()[0])
 
