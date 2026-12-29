@@ -114,4 +114,4 @@ CI runs automatically on `ubuntu-latest` and `windows-latest` via [`.github/work
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) · Third-party datasets & API attributions: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
