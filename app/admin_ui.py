@@ -46,7 +46,17 @@ def _key_summary_lines(model):
     return lines
 
 
-def admin_home_view(db, model, config, lexicon=None):
+def _deepgram_home_label(tts):
+    if not tts or not tts.enabled():
+        return "не настроен"
+    info = tts.summary()
+    bal = tts.cached_balances() if callable(getattr(tts, "cached_balances", None)) else None
+    if bal and bal.get("total_usd") is not None:
+        return f"{info['keys_ready']}/{info['keys_total']} · ${bal['total_usd']:.2f}"
+    return f"{info['keys_ready']}/{info['keys_total']} · расход ${info['est_usd']:.4f}"
+
+
+def admin_home_view(db, model, config, lexicon=None, tts=None):
     total_users = db.user_count()
     allowed = db.conn.execute("SELECT count(*) FROM users WHERE allowed=1").fetchone()[0]
     pending = db.pending_request_count()
@@ -55,6 +65,7 @@ def admin_home_view(db, model, config, lexicon=None):
     key_status = model.key_status() if callable(getattr(model, "key_status", None)) else []
     ready_keys = sum(1 for k in key_status if k["cooldown_s"] == 0)
     lex_stats = getattr(lexicon, "stats", {}) or {}
+    dg_label = _deepgram_home_label(tts)
 
     rows = [
         ("Доступ", f"{allowed} из {total_users} активны"),
@@ -62,6 +73,7 @@ def admin_home_view(db, model, config, lexicon=None):
         ("Ошибки карточек", f"{fb_open} / {fb_total}" if fb_total else "нет"),
         ("Модель", config.model),
         ("Ключи Gemini", f"{ready_keys} из {len(key_status) or 1} готовы"),
+        ("Deepgram TTS", dg_label),
     ]
     rich = InputRichMessage(
         blocks=[
@@ -93,6 +105,7 @@ def admin_home_view(db, model, config, lexicon=None):
         f"Ошибки   : {fb_open} открыто (всего {fb_total})\n"
         f"Модель   : {escape(config.model)}\n"
         f"Ключи    : {ready_keys}/{len(key_status) or 1} готовы\n"
+        f"Deepgram : {escape(dg_label)}\n"
         f"Gemini   : req {stats.get('requests', 0)} · cache {stats.get('cache_hits', 0)} · 503 {stats.get('errors_503', 0)}"
         "</pre>"
     )
@@ -108,6 +121,9 @@ def admin_home_view(db, model, config, lexicon=None):
             ],
             [
                 InlineKeyboardButton(text="Пользователи", callback_data="adm:users:0"),
+                InlineKeyboardButton(text="Deepgram", callback_data="adm:dg", style="primary"),
+            ],
+            [
                 InlineKeyboardButton(text="Обновить", callback_data="adm:home"),
             ],
         ]
@@ -115,7 +131,7 @@ def admin_home_view(db, model, config, lexicon=None):
     return rich, fallback, markup
 
 
-def admin_stats_view(db, model, config, lexicon=None):
+def admin_stats_view(db, model, config, lexicon=None, tts=None):
     users = db.users()
     studied = db.conn.execute("SELECT count(*) FROM history").fetchone()[0]
     saved = db.conn.execute("SELECT count(*) FROM vocab").fetchone()[0]
@@ -368,3 +384,95 @@ def admin_feedback_view(db):
         ]
     )
     return InputRichMessage(blocks=blocks), fallback, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_deepgram_view(tts, balances=None):
+    if not tts or not tts.enabled():
+        rich = InputRichMessage(
+            blocks=[
+                InputRichBlockSectionHeading(text="Deepgram TTS", size=1),
+                InputRichBlockParagraph(
+                    text="Ключи не настроены. Добавьте DEEPGRAM_API_KEY_1..6 в .env на сервере (при желании DEEPGRAM_MODEL=aura-2-athena-en)."
+                ),
+                InputRichBlockFooter(text="Пока ключей нет, кнопка аудио открывает прямую ссылку словаря."),
+            ]
+        )
+        fallback = (
+            "<b>Deepgram TTS</b>\n\n"
+            "Ключи не настроены. Добавьте <code>DEEPGRAM_API_KEY_1..6</code> в <code>.env</code> на сервере "
+            "(по умолчанию модель <code>aura-2-athena-en</code>)."
+        )
+        markup = InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text="Назад", callback_data="adm:home")]]
+        )
+        return rich, fallback, markup
+
+    info = tts.summary()
+    bal_data = balances if balances is not None else tts.cached_balances()
+    bal_by_slot = {s["slot"]: s for s in (bal_data or {}).get("slots", [])}
+    table_rows = []
+    fb_lines = ["<b>Deepgram TTS</b>\n"]
+    if bal_data and bal_data.get("total_usd") is not None:
+        uniq = bal_data.get("unique_projects", 0)
+        summary_line = (
+            f"Баланс (уник. проектов: {uniq}): ${bal_data['total_usd']:.2f} · "
+            f"Лок. расход: ${info['est_usd']:.4f}"
+        )
+    else:
+        summary_line = (
+            f"Баланс API: не получен · Лок. расход: ${info['est_usd']:.4f} ({info['chars']} зн.)"
+        )
+    fb_lines.append(escape(summary_line))
+    fb_lines.append("<pre>")
+    fb_lines.append("Слот  Статус      Баланс              Расход")
+    for s in info["slots"]:
+        state = "активен" if s["active"] else "готов"
+        if s["cooldown_s"] > 0:
+            state = f"пауза {s['cooldown_s']}с"
+        b = bal_by_slot.get(s["slot"])
+        if b is None:
+            bal_text = "—"
+        elif b.get("balance_usd") is not None:
+            bal_text = f"${b['balance_usd']:.2f}"
+        else:
+            bal_text = short(b.get("error") or "нет данных", 18)
+        spend_text = f"{s['requests']} · {s['chars']} зн · ${s['est_usd']:.4f}"
+        table_rows.append((f"#{s['slot']}", state, bal_text, spend_text))
+        fb_lines.append(f"#{s['slot']:<4} {state:<11} {bal_text:<19} {spend_text}")
+    fb_lines.append("</pre>")
+
+    pace_label = "1.0 (обычная)" if info["speed"] is None else f"{info['speed']:.2f}"
+    cache_kb = info["cache_bytes"] / 1024.0
+    last_err = short(info["last_error"] or "нет", 72)
+    details_text = (
+        f"Модель         : {info['model']}\n"
+        f"Темп / замедл. : {pace_label} / 0.80\n"
+        f"Кэш аудио      : {info['cache_count']} шт ({cache_kb:.1f} КБ)\n"
+        f"Запросы / кэш  : {info['requests']} / {info['cache_hits']} попаданий\n"
+        f"Переключения   : {info['failovers']} · ошибок: {info['errors']}\n"
+        f"Сброс speed    : {info['speed_fallbacks']}\n"
+        f"Последняя ош.  : {last_err}"
+    )
+    fb_lines.append(f"<blockquote expandable>{escape(details_text)}</blockquote>")
+    rich = InputRichMessage(
+        blocks=[
+            InputRichBlockSectionHeading(text="Deepgram TTS", size=1),
+            InputRichBlockParagraph(text=summary_line),
+            _table(["Слот", "Статус", "Баланс", "Расход"], table_rows),
+            InputRichBlockDetails(
+                summary="Кэш и параметры",
+                blocks=[InputRichBlockPreformatted(text=details_text, language="text")],
+                is_open=False,
+            ),
+            InputRichBlockFooter(text="Ключи скрыты · оценка Aura-2: $0.030 / 1000 зн."),
+        ]
+    )
+    markup = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="Обновить баланс", callback_data="adm:dg:refresh", style="primary"),
+                InlineKeyboardButton(text="Назад", callback_data="adm:home"),
+            ]
+        ]
+    )
+    return rich, "\n".join(fb_lines), markup

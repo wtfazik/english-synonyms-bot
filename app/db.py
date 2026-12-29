@@ -52,6 +52,14 @@ class DB:
         CREATE TABLE IF NOT EXISTS lexical_cache (
           cache_key TEXT PRIMARY KEY, payload_json TEXT,
           expires_at REAL, created_at REAL);
+        CREATE TABLE IF NOT EXISTS audio_cache (
+          cache_key TEXT PRIMARY KEY, model TEXT, audio_bytes BLOB,
+          telegram_file_id TEXT DEFAULT '', created_at REAL);
+        CREATE TABLE IF NOT EXISTS deepgram_usage (
+          slot INTEGER PRIMARY KEY, requests INTEGER DEFAULT 0,
+          chars INTEGER DEFAULT 0, cache_hits INTEGER DEFAULT 0,
+          errors INTEGER DEFAULT 0, est_usd REAL DEFAULT 0.0,
+          updated_at REAL);
         """)
         columns={row[1] for row in self.conn.execute("PRAGMA table_info(users)")}
         if "levels" not in columns:
@@ -281,4 +289,44 @@ class DB:
             self.conn.execute(
                 "DELETE FROM lexical_cache WHERE cache_key NOT IN (SELECT cache_key FROM lexical_cache ORDER BY created_at DESC LIMIT ?)",
                 (max_rows,))
+    def get_audio_cache(self,cache_key):
+        row=self.conn.execute(
+            "SELECT cache_key,model,audio_bytes,telegram_file_id,created_at FROM audio_cache WHERE cache_key=?",
+            (cache_key,)).fetchone()
+        return dict(row) if row else None
+    def save_audio_cache(self,cache_key,model,audio_bytes,now=None,max_rows=600):
+        ts=time.time() if now is None else now
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO audio_cache(cache_key,model,audio_bytes,telegram_file_id,created_at) VALUES (?,?,?,?,?)",
+                (cache_key,model,sqlite3.Binary(audio_bytes),"",ts))
+            self.conn.execute(
+                "DELETE FROM audio_cache WHERE cache_key NOT IN (SELECT cache_key FROM audio_cache ORDER BY created_at DESC LIMIT ?)",
+                (max_rows,))
+    def set_audio_file_id(self,cache_key,file_id):
+        with self.conn:
+            self.conn.execute(
+                "UPDATE audio_cache SET telegram_file_id=? WHERE cache_key=?",
+                (file_id,cache_key))
+    def record_deepgram_usage(self,slot,*,requests=0,chars=0,cache_hits=0,errors=0,est_usd=0.0,now=None):
+        ts=time.time() if now is None else now
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO deepgram_usage(slot,requests,chars,cache_hits,errors,est_usd,updated_at)
+                   VALUES (?,?,?,?,?,?,?)
+                   ON CONFLICT(slot) DO UPDATE SET
+                     requests=requests+excluded.requests,
+                     chars=chars+excluded.chars,
+                     cache_hits=cache_hits+excluded.cache_hits,
+                     errors=errors+excluded.errors,
+                     est_usd=est_usd+excluded.est_usd,
+                     updated_at=excluded.updated_at""",
+                (int(slot),int(requests),int(chars),int(cache_hits),int(errors),float(est_usd),ts))
+    def deepgram_usage_rows(self):
+        rows=self.conn.execute("SELECT * FROM deepgram_usage ORDER BY slot").fetchall()
+        return [dict(r) for r in rows]
+    def audio_cache_stats(self):
+        row=self.conn.execute(
+            "SELECT count(*), coalesce(sum(length(audio_bytes)),0) FROM audio_cache").fetchone()
+        return int(row[0]),int(row[1])
 

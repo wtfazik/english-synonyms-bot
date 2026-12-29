@@ -228,9 +228,9 @@ class LexiconIntegrationTests(unittest.IsolatedAsyncioTestCase):
             buttons = [b for row in card.reply_markup.inline_keyboard for b in row]
             aud_btn = next(b for b in buttons if "Аудио" in b.text)
             tat_btn = next(b for b in buttons if "Примеры" in b.text)
-            await press(aud_btn.callback_data)
+            self.assertIsNone(aud_btn.callback_data)
+            self.assertTrue((aud_btn.url or "").endswith("hot-us.mp3"))
             await press(tat_btn.callback_data)
-            self.assertTrue(any(type(m).__name__ == "SendAudio" for m in bot.sent))
             self.assertTrue(any("Tatoeba" in getattr(m, "text", "") for m in bot.sent))
 
             await send("/check The room is stuffv.")

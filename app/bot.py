@@ -27,8 +27,10 @@ from .schema import Card, Collection, Clarification
 from .render import render_result, pack_messages, short
 from .cards import fetch_card_cached, prepare_card_interaction, update_card_markup, user_today, vocab_markup
 from .lexicon import Lexicon, is_safe_audio_url
+from .tts import DeepgramTTS, TTSError
 from .ui_transport import edit_rich, send_rich
 from .admin_ui import (
+    admin_deepgram_view,
     admin_feedback_view,
     admin_home_view,
     admin_requests_view,
@@ -98,7 +100,7 @@ async def register_telegram(call,*args,**kwargs):
                 return
             await asyncio.sleep(min(getattr(error,"retry_after",2**attempt),30))
 
-def build_dispatcher(db,model,config,lexicon=None):
+def build_dispatcher(db,model,config,lexicon=None,tts=None):
     dp=Dispatcher()
     request_locks={}
     pending={}
@@ -133,7 +135,10 @@ def build_dispatcher(db,model,config,lexicon=None):
         messages=render_result(result,u["translation"],active,enrichment=enrichment)
         if prefix:
             messages=pack_messages([prefix+"\n\n"+messages[0]]+messages[1:])
-        markup=prepare_card_interaction(db,uid,word,result,active,reported=reported,enrichment=enrichment)
+        markup=prepare_card_interaction(
+            db,uid,word,result,active,reported=reported,enrichment=enrichment,
+            tts_enabled=bool(tts and tts.enabled()),
+        )
         for index,text in enumerate(messages):
             if not access(uid):
                 return False
@@ -248,11 +253,17 @@ def build_dispatcher(db,model,config,lexicon=None):
             action_name=parts[1] if len(parts)>=2 else "home"
             if action_name=="home":
                 await safe_answer(q)
-                rich,fb_html,markup=admin_home_view(db,model,config,lexicon)
+                rich,fb_html,markup=admin_home_view(db,model,config,lexicon,tts=tts)
                 await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif action_name=="stats":
                 await safe_answer(q)
-                rich,fb_html,markup=admin_stats_view(db,model,config,lexicon)
+                rich,fb_html,markup=admin_stats_view(db,model,config,lexicon,tts=tts)
+                await edit_rich(q.message,rich,fb_html,reply_markup=markup)
+            elif action_name=="dg":
+                force=len(parts)>=3 and parts[2]=="refresh"
+                await safe_answer(q,"Проверяю баланс…" if force else None)
+                balances=await tts.balances(force=force) if (tts and tts.enabled()) else None
+                rich,fb_html,markup=admin_deepgram_view(tts,balances)
                 await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif action_name=="reqs":
                 await safe_answer(q)
@@ -471,38 +482,63 @@ def build_dispatcher(db,model,config,lexicon=None):
                 with suppress(TelegramAPIError):
                     await q.bot.send_message(admin,notice)
             return
-        if data.startswith("aud:"):
+        if data.startswith("aud:") or data.startswith("auds:"):
+            slow=data.startswith("auds:")
             token=data.split(":",1)[1]
             action=db.get_card_action(token)
-            audio_url=(action.get("audio_url") or "") if action else ""
-            if not action or action["user_id"]!=uid or not lexicon or not is_safe_audio_url(audio_url):
+            if not action or action["user_id"]!=uid:
                 await safe_answer(q,"Аудио для этой карточки недоступно.")
                 return
-            await safe_answer(q,"Загружаю аудио…")
-            try:
-                r=await lexicon.client.get(audio_url,timeout=6.0)
-                ctype=r.headers.get("content-type","").casefold()
-                if r.status_code==200 and ("audio" in ctype or audio_url.casefold().endswith(".mp3") and "html" not in ctype) and 0<len(r.content)<=2_000_000:
-                    safe_name=re.sub(r"[^a-zA-Z0-9_-]","_",action["top_en"] or "word")[:30]
-                    await q.message.answer_audio(
-                        BufferedInputFile(r.content,filename=f"{safe_name}.mp3"),
-                        title=action["top_en"] or action["word"],
-                        performer="Free Dictionary API",
-                    )
-                else:
-                    link_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                        InlineKeyboardButton(text="Открыть аудио",url=audio_url)]])
-                    await q.message.answer(
-                        f"Прямая загрузка произношения ограничена хостом словаря ({r.status_code}). Можно открыть файл по ссылке:",
-                        reply_markup=link_markup,
-                    )
-            except Exception:
+            audio_url=action.get("audio_url") or ""
+            candidates=[action.get("top_en") or "",action.get("example_word") or "",action.get("word") or ""]
+            target_word=next((w.strip() for w in candidates if w and re.search(r"[A-Za-z]",w)),"")
+            if tts and tts.enabled() and target_word:
+                await safe_answer(q,"Озвучиваю медленнее…" if slow else "Озвучиваю…")
+                try:
+                    result=await tts.synthesize(target_word,slow=slow)
+                    safe_name=re.sub(r"[^a-zA-Z0-9_-]","_",target_word)[:30] or "word"
+                    speed_tag=f" · {result.speed:.2f}×" if result.speed is not None else ""
+                    performer=f"{tts.voice_title()}{speed_tag}"
+                    slow_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                        InlineKeyboardButton(text="0.8× Медленнее",callback_data=f"auds:{token}")]]) if not slow else None
+                    sent=None
+                    if result.file_id:
+                        with suppress(TelegramAPIError):
+                            sent=await q.message.answer_audio(
+                                result.file_id,
+                                title=target_word,
+                                performer=performer,
+                                reply_markup=slow_markup,
+                            )
+                    if sent is None and result.audio_bytes:
+                        sent=await q.message.answer_audio(
+                            BufferedInputFile(result.audio_bytes,filename=f"{safe_name}.mp3"),
+                            title=target_word,
+                            performer=performer,
+                            reply_markup=slow_markup,
+                        )
+                        if getattr(sent,"audio",None) and getattr(sent.audio,"file_id",""):
+                            tts.remember_file_id(result.cache_key,sent.audio.file_id)
+                except TTSError as exc:
+                    if is_safe_audio_url(audio_url):
+                        link_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                            InlineKeyboardButton(text="Открыть запись словаря",url=audio_url)]])
+                        await q.message.answer(str(exc),reply_markup=link_markup)
+                    else:
+                        await q.message.answer(str(exc))
+                except TelegramAPIError:
+                    await q.message.answer("Не удалось отправить аудио в Telegram. Попробуйте ещё раз.")
+                return
+            if is_safe_audio_url(audio_url):
+                await safe_answer(q)
                 link_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                    InlineKeyboardButton(text="Открыть аудио",url=audio_url)]])
+                    InlineKeyboardButton(text="Открыть произношение",url=audio_url)]])
                 await q.message.answer(
-                    "Не удалось загрузить файл напрямую. Можно открыть произношение по ссылке:",
+                    "Озвучивание Deepgram пока не настроено. Можно открыть произношение по ссылке:",
                     reply_markup=link_markup,
                 )
+            else:
+                await safe_answer(q,"Аудио для этой карточки недоступно.")
             return
         if data.startswith("tat:"):
             token=data.split(":",1)[1]
@@ -634,10 +670,10 @@ def build_dispatcher(db,model,config,lexicon=None):
                 await m.answer("Команда доступна только администратору.")
                 return
             if cmd=="/admin":
-                rich,fb_html,markup=admin_home_view(db,model,config,lexicon)
+                rich,fb_html,markup=admin_home_view(db,model,config,lexicon,tts=tts)
                 await send_rich(m,rich,fb_html,reply_markup=markup)
             elif cmd=="/stats":
-                rich,fb_html,markup=admin_stats_view(db,model,config,lexicon)
+                rich,fb_html,markup=admin_stats_view(db,model,config,lexicon,tts=tts)
                 await send_rich(m,rich,fb_html,reply_markup=markup)
             elif cmd=="/feedback":
                 parts=arg.split()
@@ -788,6 +824,7 @@ async def main():
     instance=InstanceLock(config.db+".lock")
     db=DB(config.db,config.admins)
     lexicon=Lexicon(db)
+    tts=DeepgramTTS(config,db)
     bot=Bot(config.token)
     commands=[
         BotCommand(command="start",description="Начать и выбрать уровни"),
@@ -829,6 +866,7 @@ async def main():
         await bot.session.close()
         await model.client.aclose()
         await lexicon.aclose()
+        await tts.aclose()
         db.conn.close()
         instance.close()
         raise
@@ -836,8 +874,8 @@ async def main():
     backup_task=None
     backup_dir=os.environ.get("BACKUP_DIR")
     try:
-        dp=build_dispatcher(db,model,config,lexicon=lexicon)
-        task=asyncio.create_task(run_scheduler(bot,db,model,lexicon=lexicon))
+        dp=build_dispatcher(db,model,config,lexicon=lexicon,tts=tts)
+        task=asyncio.create_task(run_scheduler(bot,db,model,lexicon=lexicon,tts=tts))
         backup_task=asyncio.create_task(run_backups(db.conn,backup_dir)) if backup_dir else None
         await dp.start_polling(bot,handle_as_tasks=True,tasks_shutdown_timeout=15)
     finally:
@@ -854,6 +892,7 @@ async def main():
         await bot.session.close()
         await model.client.aclose()
         await lexicon.aclose()
+        await tts.aclose()
         db.conn.close()
         instance.close()
 

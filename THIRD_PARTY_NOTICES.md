@@ -44,6 +44,10 @@ The bot also bundles open-source lexical datasets and calls external APIs under 
   - Requires user-supplied API key(s) and explicit `ALLOW_EXTERNAL_AI=true`; governed by Google AI Studio / Gemini API terms.
   - Usage: Structured Russian/English vocabulary card generation and daily word selection in [`app/llm.py`](app/llm.py).
 
+- **Deepgram TTS & Manage API** (`https://api.deepgram.com/v1/`)
+  - Optional; requires user-supplied API key(s) (`DEEPGRAM_API_KEY_1..6`) and is governed by Deepgram terms of service.
+  - Usage: English pronunciation synthesis (Aura-2, MP3 cached locally in SQLite) and optional balance checks for administrators in [`app/tts.py`](app/tts.py).
+
 ## Privacy Note
 
-Telegram user IDs, bot tokens, and API keys are never sent to the lexical APIs listed above — only queried English words, short example sentences, or `/check` text supplied by the user.
+Telegram user IDs, bot tokens, and API keys are never sent to the lexical APIs listed above — only queried English words, short example sentences, `/check` text, or English words sent for TTS synthesis when Deepgram is enabled.

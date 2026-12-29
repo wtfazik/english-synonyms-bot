@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiogram.types import CopyTextButton, DisabledButton, InlineKeyboardButton, InlineKeyboardMarkup
 from .db import normalize
+from .lexicon import is_safe_audio_url
 from .render import contains_word, select_main_card, short
 from .schema import Card, Collection, parse_result
 
@@ -80,6 +81,7 @@ def build_card_markup(
     reported=False,
     include_feedback=True,
     has_audio=False,
+    audio_url="",
     has_examples=False,
 ):
     rows = []
@@ -109,6 +111,13 @@ def build_card_markup(
             InlineKeyboardButton(
                 text="🔊 Аудио",
                 callback_data=f"aud:{action_token}",
+            )
+        )
+    elif audio_url:
+        media_row.append(
+            InlineKeyboardButton(
+                text="🔊 Аудио",
+                url=audio_url,
             )
         )
     if has_examples:
@@ -189,6 +198,7 @@ def prepare_card_interaction(
     include_feedback=True,
     reported=False,
     enrichment=None,
+    tts_enabled=False,
 ):
     _, _, main, visible = select_main_card(result, active_levels)
     meta = enrichment or {}
@@ -230,6 +240,8 @@ def prepare_card_interaction(
     if reported:
         db.mark_feedback_reported(action_token)
     saved = db.has_vocab(uid, top_en) if top_en else False
+    has_tts_audio = bool(tts_enabled and top_en and re.search(r"[A-Za-z]", top_en))
+    direct_audio_url = audio_url if (not has_tts_audio and audio_url and is_safe_audio_url(audio_url)) else ""
     return build_card_markup(
         action_token,
         quiz_token=quiz_token,
@@ -237,7 +249,8 @@ def prepare_card_interaction(
         saved=saved,
         reported=reported,
         include_feedback=include_feedback,
-        has_audio=bool(audio_url),
+        has_audio=has_tts_audio,
+        audio_url=direct_audio_url,
         has_examples=bool(example_word),
     )
 
