@@ -55,11 +55,15 @@ class RecordingBot(Bot):
                 text="card",
                 reply_markup=getattr(method, "reply_markup", None),
             )
+        text = getattr(method, "text", "") or ""
+        rm = getattr(method, "rich_message", None)
+        if not text and rm is not None:
+            text = rm.model_dump_json()
         return Message(
             message_id=100 + len(self.sent),
             date=datetime.now(timezone.utc),
             chat=Chat(id=getattr(method, "chat_id", 1), type="private"),
-            text=getattr(method, "text", ""),
+            text=text,
         )
 
 
@@ -231,10 +235,11 @@ class FeatureIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answered, 1)
 
         await self.send(1, "/progress")
-        progress_msg = [m for m in self.bot.sent if type(m).__name__ == "SendMessage" and "Ваш прогресс" in m.text][-1]
-        self.assertIn("Квизы:", progress_msg.text)
-        self.assertIn("1 дн.", progress_msg.text)
-        self.assertIn("XP", progress_msg.text)
+        progress_msg = [m for m in self.bot.sent if type(m).__name__ in ("SendMessage", "SendRichMessage") and "Прогресс" in (getattr(m, "text", "") or m.rich_message.model_dump_json())][-1]
+        blob = getattr(progress_msg, "text", "") or progress_msg.rich_message.model_dump_json()
+        self.assertIn("Квизы", blob)
+        self.assertIn("1 дн.", blob)
+        self.assertIn("XP", blob)
 
     async def test_daily_delivery_attaches_card_buttons_and_records_activity(self):
         self.db.update(1, timezone="UTC", send_time="00:00", word_count=1)
@@ -341,10 +346,10 @@ class FeatureIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         # Admin opens panel and navigates tabs.
         await self.send(1, "/admin")
-        panel = [m for m in self.bot.sent if type(m).__name__ == "SendMessage" and "Админ-панель" in m.text][-1]
-        self.assertIsNotNone(self.find_button(panel.reply_markup, "Статистика"))
-        self.assertIsNotNone(self.find_button(panel.reply_markup, "Заявки (1)"))
-        self.assertIsNotNone(self.find_button(panel.reply_markup, "Ошибки (1)"))
+        panel = [m for m in self.bot.sent if type(m).__name__ in ("SendMessage", "SendRichMessage") and "Управление" in (getattr(m, "text", "") or m.rich_message.model_dump_json())][-1]
+        self.assertIsNotNone(self.find_button(panel.reply_markup, "Диагностика"))
+        self.assertIsNotNone(self.find_button(panel.reply_markup, "Заявки · 1"))
+        self.assertIsNotNone(self.find_button(panel.reply_markup, "Ошибки · 1"))
         self.assertIsNotNone(self.find_button(panel.reply_markup, "Пользователи"))
 
         await self.press(1, "adm:stats")
@@ -357,35 +362,39 @@ class FeatureIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.press(1, "admfb:1:panel")
         self.assertEqual(self.db.list_feedback()[0]["status"], "resolved")
         await self.press(1, "adm:reqs")
-        edits = [m for m in self.bot.sent if type(m).__name__ == "EditMessageText"]
-        self.assertTrue(any("Диагностика".lower() in m.text.lower() or "Статистика и диагностика" in m.text for m in edits))
-        self.assertTrue(any("gemini-3.1-flash-lite" in m.text for m in edits))
+        edits = [
+            (getattr(m, "text", "") or m.rich_message.model_dump_json())
+            for m in self.bot.sent
+            if type(m).__name__ == "EditMessageText"
+        ]
+        self.assertTrue(any("Диагностика" in blob for blob in edits))
+        self.assertTrue(any("gemini-3.1-flash-lite" in blob for blob in edits))
 
     async def test_progress_hub_badges_flashcard_and_vocab_blitz_quiz(self):
         from app.progress import best_streak, compute_xp, progress_bar, rank_info, week_strip
-        self.assertEqual(progress_bar(2, 4, width=4), "▓▓░░")
+        self.assertEqual(progress_bar(2, 4, width=4), "━━──")
         self.assertEqual(best_streak(["2026-12-01", "2026-12-02", "2026-12-05"]), 2)
-        self.assertEqual(len(week_strip(["2026-12-29"], "2026-12-29").split()), 7)
+        self.assertEqual(len(week_strip(["2026-12-29"], "2026-12-29").splitlines()[0].split()), 7)
         self.assertEqual(compute_xp(studied=2, saved=2, answered=3, correct=2), 65)
-        self.assertEqual(rank_info(120)[0], "🔎 Любопытный")
+        self.assertEqual(rank_info(120)[0], "Практик")
 
         self.db.add_vocab(1, "goal", "цель", "желаемый результат", "B1")
         self.db.add_vocab(1, "aim", "намерение", "направленность", "B1")
         await self.send(1, "/progress")
-        prog = [m for m in self.bot.sent if type(m).__name__ == "SendMessage" and "Ваш прогресс" in m.text][-1]
+        prog = [m for m in self.bot.sent if type(m).__name__ in ("SendMessage", "SendRichMessage") and "Прогресс" in (getattr(m, "text", "") or m.rich_message.model_dump_json())][-1]
         self.assertIsNotNone(self.find_button(prog.reply_markup, "Блиц-квиз"))
         self.assertIsNotNone(self.find_button(prog.reply_markup, "Карточка"))
-        self.assertIsNotNone(self.find_button(prog.reply_markup, "Бейджи"))
+        self.assertIsNotNone(self.find_button(prog.reply_markup, "Достижения"))
 
         await self.press(1, "prog:badges")
         await self.press(1, "prog:flash:0")
-        flash = [m for m in self.bot.sent if type(m).__name__ == "EditMessageText" and "<tg-spoiler>" in m.text][-1]
+        flash = [m for m in self.bot.sent if type(m).__name__ == "EditMessageText" and "<tg-spoiler>" in (getattr(m, "text", "") or "")][-1]
         remember_btn = self.find_button(flash.reply_markup, "Помню")
         await self.press(1, remember_btn.callback_data)
         self.assertEqual(self.db.quiz_stats(1), (1, 1))
 
         await self.press(1, "prog:quiz")
-        quiz_msg = [m for m in self.bot.sent if type(m).__name__ == "EditMessageText" and "Блиц-квиз из словаря" in m.text][-1]
+        quiz_msg = [m for m in self.bot.sent if type(m).__name__ == "EditMessageText" and "Блиц-квиз" in (getattr(m, "text", "") or "")][-1]
         opt_btn = quiz_msg.reply_markup.inline_keyboard[0][0]
         await self.press(1, opt_btn.callback_data)
         self.assertEqual(self.db.quiz_stats(1)[0], 2)

@@ -49,10 +49,20 @@ class DB:
         CREATE TABLE IF NOT EXISTS card_cache (
           cache_key TEXT PRIMARY KEY, payload_json TEXT,
           expires_at REAL, created_at REAL);
+        CREATE TABLE IF NOT EXISTS lexical_cache (
+          cache_key TEXT PRIMARY KEY, payload_json TEXT,
+          expires_at REAL, created_at REAL);
         """)
         columns={row[1] for row in self.conn.execute("PRAGMA table_info(users)")}
         if "levels" not in columns:
             self.conn.execute("ALTER TABLE users ADD COLUMN levels TEXT DEFAULT ''")
+            self.conn.commit()
+        action_cols={row[1] for row in self.conn.execute("PRAGMA table_info(card_actions)")}
+        if "audio_url" not in action_cols:
+            self.conn.execute("ALTER TABLE card_actions ADD COLUMN audio_url TEXT DEFAULT ''")
+            self.conn.commit()
+        if "example_word" not in action_cols:
+            self.conn.execute("ALTER TABLE card_actions ADD COLUMN example_word TEXT DEFAULT ''")
             self.conn.commit()
         for uid in admins:
             self.user(uid)
@@ -120,12 +130,12 @@ class DB:
     def delete_quiz(self,token):
         self.conn.execute("DELETE FROM quizzes WHERE token=?",(token,))
         self.conn.commit()
-    def save_card_action(self,token,uid,word,sense,top_en,top_tr,cefr,snippet,now=None,max_rows=500):
+    def save_card_action(self,token,uid,word,sense,top_en,top_tr,cefr,snippet,now=None,max_rows=500,audio_url="",example_word=""):
         ts=time.time() if now is None else now
         with self.conn:
             self.conn.execute(
-                "INSERT OR REPLACE INTO card_actions(token,user_id,word,sense,top_en,top_tr,cefr,snippet,reported,created_at) VALUES (?,?,?,?,?,?,?,?,0,?)",
-                (token,uid,word,sense,top_en,top_tr,cefr,snippet[:400],ts))
+                "INSERT OR REPLACE INTO card_actions(token,user_id,word,sense,top_en,top_tr,cefr,snippet,reported,created_at,audio_url,example_word) VALUES (?,?,?,?,?,?,?,?,0,?,?,?)",
+                (token,uid,word,sense,top_en,top_tr,cefr,snippet[:400],ts,audio_url[:400],example_word[:80]))
             self.conn.execute(
                 "DELETE FROM card_actions WHERE token NOT IN (SELECT token FROM card_actions ORDER BY created_at DESC LIMIT ?)",
                 (max_rows,))
@@ -256,4 +266,19 @@ class DB:
         return [dict(r) for r in rows]
     def pending_request_count(self):
         return int(self.conn.execute("SELECT count(*) FROM users WHERE requested>0 AND allowed=0").fetchone()[0])
+    def get_lexical_cache(self,cache_key,now=None):
+        ts=time.time() if now is None else now
+        row=self.conn.execute(
+            "SELECT payload_json FROM lexical_cache WHERE cache_key=? AND expires_at>?",(cache_key,ts)).fetchone()
+        return json.loads(row[0]) if row else None
+    def save_lexical_cache(self,cache_key,payload,ttl=30*86400,now=None,max_rows=2000):
+        ts=time.time() if now is None else now
+        with self.conn:
+            self.conn.execute("DELETE FROM lexical_cache WHERE expires_at<=?",(ts,))
+            self.conn.execute(
+                "INSERT OR REPLACE INTO lexical_cache(cache_key,payload_json,expires_at,created_at) VALUES (?,?,?,?)",
+                (cache_key,json.dumps(payload,ensure_ascii=False),ts+ttl,ts))
+            self.conn.execute(
+                "DELETE FROM lexical_cache WHERE cache_key NOT IN (SELECT cache_key FROM lexical_cache ORDER BY created_at DESC LIMIT ?)",
+                (max_rows,))
 

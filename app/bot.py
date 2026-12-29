@@ -9,7 +9,14 @@ from html import escape
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
-from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, ReactionTypeEmoji
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    ReactionTypeEmoji,
+)
 from aiogram.types import BotCommand, BotCommandScopeChat, MenuButtonCommands
 from aiogram.exceptions import TelegramAPIError, TelegramNetworkError, TelegramRetryAfter
 from .config import load_config
@@ -19,6 +26,8 @@ from .llm import Gemini, ModelError, effective_level
 from .schema import Card, Collection, Clarification
 from .render import render_result, pack_messages, short
 from .cards import fetch_card_cached, prepare_card_interaction, update_card_markup, user_today, vocab_markup
+from .lexicon import Lexicon, is_safe_audio_url
+from .ui_transport import edit_rich, send_rich
 from .admin_ui import (
     admin_feedback_view,
     admin_home_view,
@@ -32,11 +41,12 @@ from .scheduler import run_scheduler
 from .backup import run_backups
 
 HELP="""📚 Пришлите русское или английское слово.
-Пояснения и уровни созданы моделью, возможны ошибки.
+Пояснения и уровни созданы моделью, возможны ошибки (часть уровней сверяется с CEFR-J).
 Слова и ваши учебные настройки обрабатываются Gemini от Google.
 
 /vocab — мой словарь (сохранённые слова)
-/progress — мой прогресс и статистика квизов
+/progress — мой прогресс, достижения и тренировки
+/check фраза — проверка английского текста (LanguageTool)
 /settings — настройки
 /levels — выбрать уровни
 /timezone Asia/Tashkent — часовой пояс
@@ -88,7 +98,7 @@ async def register_telegram(call,*args,**kwargs):
                 return
             await asyncio.sleep(min(getattr(error,"retry_after",2**attempt),30))
 
-def build_dispatcher(db,model,config):
+def build_dispatcher(db,model,config,lexicon=None):
     dp=Dispatcher()
     request_locks={}
     pending={}
@@ -110,19 +120,20 @@ def build_dispatcher(db,model,config):
         items=db.list_vocab(uid,limit=VOCAB_PAGE_SIZE,offset=offset)
         lines=[f"📖 <b>Мой словарь</b> ({offset+1}–{offset+len(items)} из {total})"]
         for item in items:
-            level=f"~{item['cefr']}" if item["cefr"] and item["cefr"]!="unknown" else "уровень не указан"
+            level=item["cefr"] if item["cefr"] and item["cefr"]!="unknown" else "—"
             tr=f" — {escape(short(item['translation'],50))}" if item["translation"] else ""
             sense=f" ({escape(short(item['sense'],65))})" if item["sense"] else ""
-            lines.append(f"• <b>{escape(item['display_word'])}</b> · {level}{tr}{sense}")
+            lines.append(f"• <b>{escape(item['display_word'])}</b> · {escape(level)}{tr}{sense}")
         lines.append("\nНажмите ✕ ниже, чтобы убрать слово.")
         return ("\n".join(lines),vocab_markup(items,offset,total,VOCAB_PAGE_SIZE))
-    async def send_card(message,uid,word,result,*,reported=False,prefix=None):
+    async def send_card(message,uid,word,result,*,reported=False,prefix=None,check_examples=False):
         u=db.user(uid)
         active=selected_levels(u)
-        messages=render_result(result,u["translation"],active)
+        enrichment=await lexicon.enrich_card(result,active,check_examples=check_examples) if lexicon else None
+        messages=render_result(result,u["translation"],active,enrichment=enrichment)
         if prefix:
             messages=pack_messages([prefix+"\n\n"+messages[0]]+messages[1:])
-        markup=prepare_card_interaction(db,uid,word,result,active,reported=reported)
+        markup=prepare_card_interaction(db,uid,word,result,active,reported=reported,enrichment=enrichment)
         for index,text in enumerate(messages):
             if not access(uid):
                 return False
@@ -179,7 +190,7 @@ def build_dispatcher(db,model,config):
                     raise ModelError("Не удалось собрать значения слова. Попробуйте позже.")
                 result=Collection(type="collection",source=word,cards=cards) if len(cards)>1 else cards[0]
             if isinstance(result,(Card,Collection)):
-                if await send_card(message,uid,word,result):
+                if await send_card(message,uid,word,result,check_examples=True):
                     db.remember(uid,word)
                     db.record_activity(uid,user_today(db.user(uid)))
                     await safe_react(message,"👍")
@@ -225,9 +236,8 @@ def build_dispatcher(db,model,config):
                 if fid_str.isdigit() and db.update_feedback(int(fid_str),"resolved"):
                     await safe_answer(q,"Отчёт закрыт.")
                     if from_panel:
-                        text,markup=admin_feedback_view(db)
-                        with suppress(TelegramAPIError):
-                            await q.message.edit_text(text,parse_mode="HTML",reply_markup=markup)
+                        rich,fb_html,markup=admin_feedback_view(db)
+                        await edit_rich(q.message,rich,fb_html,reply_markup=markup)
                     else:
                         with suppress(TelegramAPIError):
                             await q.message.edit_text(f"Жалоба #{fid_str} отмечена как закрытая.")
@@ -238,66 +248,59 @@ def build_dispatcher(db,model,config):
             action_name=parts[1] if len(parts)>=2 else "home"
             if action_name=="home":
                 await safe_answer(q)
-                text,markup=admin_home_view(db,model,config)
-                with suppress(TelegramAPIError):
-                    await q.message.edit_text(text,parse_mode="HTML",reply_markup=markup)
+                rich,fb_html,markup=admin_home_view(db,model,config,lexicon)
+                await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif action_name=="stats":
                 await safe_answer(q)
-                text,markup=admin_stats_view(db,model,config)
-                with suppress(TelegramAPIError):
-                    await q.message.edit_text(text,parse_mode="HTML",reply_markup=markup)
+                rich,fb_html,markup=admin_stats_view(db,model,config,lexicon)
+                await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif action_name=="reqs":
                 await safe_answer(q)
-                text,markup=admin_requests_view(db)
-                with suppress(TelegramAPIError):
-                    await q.message.edit_text(text,parse_mode="HTML",reply_markup=markup)
+                rich,fb_html,markup=admin_requests_view(db)
+                await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif action_name=="fb":
                 await safe_answer(q)
-                text,markup=admin_feedback_view(db)
-                with suppress(TelegramAPIError):
-                    await q.message.edit_text(text,parse_mode="HTML",reply_markup=markup)
+                rich,fb_html,markup=admin_feedback_view(db)
+                await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif action_name=="health":
                 await safe_answer(q,"Проверяю Gemini…")
                 try:
                     names=await model.models()
                     fallbacks=model.fallback_models() if callable(getattr(model,"fallback_models",None)) else ()
                     fb_str=", ".join(fallbacks) if fallbacks else "не найдены"
-                    status_text=(f"🩺 <b>Проверка Gemini</b>\n"
-                                 f"✅ API отвечает\n"
-                                 f"Основная модель: <code>{escape(config.model)}</code>\n"
-                                 f"В списке моделей: <b>{'да' if config.model in names else 'нет'}</b>\n"
-                                 f"Резерв (авто): <code>{escape(fb_str)}</code>\n"
-                                 "<i>Это не проверка дневной квоты.</i>")
+                    status_text=(f"<b>Проверка API</b>\n\n"
+                                 f"Gemini отвечает.\n"
+                                 f"Основная: <code>{escape(config.model)}</code> ({'в списке' if config.model in names else 'нет в списке'})\n"
+                                 f"Резерв: <code>{escape(fb_str)}</code>\n"
+                                 "<i>Не проверяет дневную квоту.</i>")
                 except ModelError as exc:
-                    status_text=f"🩺 <b>Проверка Gemini</b>\n⚠️ {escape(str(exc))}"
+                    status_text=f"<b>Проверка API</b>\n\n{escape(str(exc))}"
                 back=InlineKeyboardMarkup(inline_keyboard=[[
-                    InlineKeyboardButton(text="🩺 Повторить",callback_data="adm:health",style="primary"),
-                    InlineKeyboardButton(text="← Панель",callback_data="adm:home")]])
+                    InlineKeyboardButton(text="Повторить",callback_data="adm:health",style="primary"),
+                    InlineKeyboardButton(text="Назад",callback_data="adm:home")]])
                 with suppress(TelegramAPIError):
                     await q.message.edit_text(status_text,parse_mode="HTML",reply_markup=back)
             elif action_name=="users":
                 await safe_answer(q)
                 offset=int(parts[2]) if len(parts)>=3 and parts[2].isdigit() else 0
-                text,markup=admin_users_view(db,offset)
-                with suppress(TelegramAPIError):
-                    await q.message.edit_text(text,parse_mode="HTML",reply_markup=markup)
+                rich,fb_html,markup=admin_users_view(db,offset)
+                await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif action_name=="u" and len(parts)>=3 and parts[2].isdigit():
                 await safe_answer(q)
                 back_offset=int(parts[3]) if len(parts)>=4 and parts[3].isdigit() else 0
-                text,markup=admin_user_detail_view(db,config,int(parts[2]),back_offset)
-                with suppress(TelegramAPIError):
-                    await q.message.edit_text(text,parse_mode="HTML",reply_markup=markup)
+                rich,fb_html,markup=admin_user_detail_view(db,config,int(parts[2]),back_offset)
+                await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif action_name=="hist" and len(parts)>=3 and parts[2].isdigit():
                 await safe_answer(q)
                 target=int(parts[2])
                 back_offset=int(parts[3]) if len(parts)>=4 and parts[3].isdigit() else 0
                 history=", ".join(db.seen(target)[-80:]) or "Пока пусто."
                 markup=InlineKeyboardMarkup(inline_keyboard=[[
-                    InlineKeyboardButton(text="← К пользователю",callback_data=f"adm:u:{target}:{back_offset}",style="primary"),
-                    InlineKeyboardButton(text="← Панель",callback_data="adm:home")]])
+                    InlineKeyboardButton(text="К пользователю",callback_data=f"adm:u:{target}:{back_offset}",style="primary"),
+                    InlineKeyboardButton(text="К панели",callback_data="adm:home")]])
                 with suppress(TelegramAPIError):
                     await q.message.edit_text(
-                        f"📜 <b>История ID {target}</b>\n<blockquote expandable>{escape(history[:3200])}</blockquote>",
+                        f"<b>История ID {target}</b>\n<blockquote expandable>{escape(history[:3200])}</blockquote>",
                         parse_mode="HTML",reply_markup=markup)
             elif action_name=="uact" and len(parts)>=5 and parts[3].isdigit() and parts[4].isdigit():
                 op,target,back_offset=parts[2],int(parts[3]),int(parts[4])
@@ -311,9 +314,8 @@ def build_dispatcher(db,model,config):
                 elif op in ("pause","resume"):
                     db.update(target,daily=int(op=="resume"))
                 await safe_answer(q,"Готово.")
-                text,markup=admin_user_detail_view(db,config,target,back_offset)
-                with suppress(TelegramAPIError):
-                    await q.message.edit_text(text,parse_mode="HTML",reply_markup=markup)
+                rich,fb_html,markup=admin_user_detail_view(db,config,target,back_offset)
+                await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif len(parts)==3 and action_name in ("allow","revoke") and parts[2].isdigit():
                 await safe_answer(q)
                 target=int(parts[2])
@@ -469,20 +471,69 @@ def build_dispatcher(db,model,config):
                 with suppress(TelegramAPIError):
                     await q.bot.send_message(admin,notice)
             return
+        if data.startswith("aud:"):
+            token=data.split(":",1)[1]
+            action=db.get_card_action(token)
+            audio_url=(action.get("audio_url") or "") if action else ""
+            if not action or action["user_id"]!=uid or not lexicon or not is_safe_audio_url(audio_url):
+                await safe_answer(q,"Аудио для этой карточки недоступно.")
+                return
+            await safe_answer(q,"Загружаю аудио…")
+            try:
+                r=await lexicon.client.get(audio_url,timeout=6.0)
+                ctype=r.headers.get("content-type","").casefold()
+                if r.status_code==200 and ("audio" in ctype or audio_url.casefold().endswith(".mp3") and "html" not in ctype) and 0<len(r.content)<=2_000_000:
+                    safe_name=re.sub(r"[^a-zA-Z0-9_-]","_",action["top_en"] or "word")[:30]
+                    await q.message.answer_audio(
+                        BufferedInputFile(r.content,filename=f"{safe_name}.mp3"),
+                        title=action["top_en"] or action["word"],
+                        performer="Free Dictionary API",
+                    )
+                else:
+                    link_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                        InlineKeyboardButton(text="Открыть аудио",url=audio_url)]])
+                    await q.message.answer(
+                        f"Прямая загрузка произношения ограничена хостом словаря ({r.status_code}). Можно открыть файл по ссылке:",
+                        reply_markup=link_markup,
+                    )
+            except Exception:
+                link_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="Открыть аудио",url=audio_url)]])
+                await q.message.answer(
+                    "Не удалось загрузить файл напрямую. Можно открыть произношение по ссылке:",
+                    reply_markup=link_markup,
+                )
+            return
+        if data.startswith("tat:"):
+            token=data.split(":",1)[1]
+            action=db.get_card_action(token)
+            ex_word=(action.get("example_word") or action.get("top_en") or "") if action else ""
+            if not action or action["user_id"]!=uid or not lexicon or not ex_word:
+                await safe_answer(q,"Примеры недоступны.")
+                return
+            await safe_answer(q,"Ищу живые примеры…")
+            pairs=await lexicon.tatoeba_examples(ex_word,limit=4)
+            if not pairs:
+                await q.message.answer(f"В Tatoeba пока не нашлось коротких EN–RU примеров для «{ex_word}».")
+                return
+            lines=[f"<b>Примеры · {escape(ex_word)}</b>\n"]
+            for en,ru in pairs:
+                lines.append(f"• {escape(en)}\n  <i>{escape(ru)}</i>")
+            lines.append("\n<i>Источник: Tatoeba (CC BY 2.0 FR)</i>")
+            await q.message.answer("\n".join(lines),parse_mode="HTML")
+            return
         if data.startswith("prog:"):
             parts=data.split(":")
             sub=parts[1] if len(parts)>=2 else "home"
             today_iso=user_today(db.user(uid))
             if sub=="home":
                 await safe_answer(q)
-                text,markup=progress_home_view(db,uid,today_iso)
-                with suppress(TelegramAPIError):
-                    await q.message.edit_text(text,parse_mode="HTML",reply_markup=markup)
+                rich,fb_html,markup=progress_home_view(db,uid,today_iso)
+                await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif sub=="badges":
                 await safe_answer(q)
-                text,markup=badges_view(db,uid,today_iso)
-                with suppress(TelegramAPIError):
-                    await q.message.edit_text(text,parse_mode="HTML",reply_markup=markup)
+                rich,fb_html,markup=badges_view(db,uid,today_iso)
+                await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif sub=="flash":
                 await safe_answer(q)
                 excl=int(parts[2]) if len(parts)>=3 and parts[2].isdigit() else 0
@@ -496,7 +547,7 @@ def build_dispatcher(db,model,config):
                 word_label=item["display_word"] if item else "vocab"
                 db.record_quiz_result(uid,word_label,correct)
                 db.record_activity(uid,today_iso)
-                await safe_answer(q,"+15 XP 🔥" if correct else "+5 XP · Повторим позже!")
+                await safe_answer(q,"+15 XP" if correct else "+5 XP")
                 text,markup=flashcard_view(db,uid,rowid)
                 with suppress(TelegramAPIError):
                     await q.message.edit_text(text,parse_mode="HTML",reply_markup=markup)
@@ -507,10 +558,10 @@ def build_dispatcher(db,model,config):
                     buttons=[InlineKeyboardButton(text=w,callback_data=f"answer:{pending_q['token']}:{idx}",style="primary")
                              for idx,w in enumerate(pending_q["options"])]
                     rows=[buttons[i:i+2] for i in range(0,len(buttons),2)]
-                    rows.append([InlineKeyboardButton(text="← Прогресс",callback_data="prog:home")])
+                    rows.append([InlineKeyboardButton(text="Прогресс",callback_data="prog:home")])
                     with suppress(TelegramAPIError):
                         await q.message.edit_text(
-                            f"🎯 <b>Блиц-квиз из карточки</b>\n{escape(pending_q['question'])}",
+                            f"<b>Блиц-квиз</b>\n\n{escape(pending_q['question'])}",
                             parse_mode="HTML",reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
                 else:
                     q_text,q_markup=vocab_quiz_view(db,uid)
@@ -519,10 +570,10 @@ def build_dispatcher(db,model,config):
                             await q.message.edit_text(q_text,parse_mode="HTML",reply_markup=q_markup)
                     else:
                         back=InlineKeyboardMarkup(inline_keyboard=[[
-                            InlineKeyboardButton(text="← Прогресс",callback_data="prog:home")]])
+                            InlineKeyboardButton(text="Прогресс",callback_data="prog:home")]])
                         with suppress(TelegramAPIError):
                             await q.message.edit_text(
-                                "🎯 <b>Блиц-квиз</b>\nСохраните минимум 2 слова в словарь или запросите новую карточку.",
+                                "<b>Блиц-квиз</b>\n\nСохраните минимум 2 слова в словарь или запросите новую карточку.",
                                 parse_mode="HTML",reply_markup=back)
             else:
                 await safe_answer(q)
@@ -536,20 +587,19 @@ def build_dispatcher(db,model,config):
             chosen=db.vocab_by_rowid(uid,int(parts[2]))
             if not target or not chosen:
                 await safe_answer(q,"Слово уже удалено из словаря.")
-                text,markup=progress_home_view(db,uid,user_today(db.user(uid)))
-                with suppress(TelegramAPIError):
-                    await q.message.edit_text(text,parse_mode="HTML",reply_markup=markup)
+                rich,fb_html,markup=progress_home_view(db,uid,user_today(db.user(uid)))
+                await edit_rich(q.message,rich,fb_html,reply_markup=markup)
                 return
             correct=target["rowid"]==chosen["rowid"]
             db.record_quiz_result(uid,target["display_word"],correct)
             db.record_activity(uid,user_today(db.user(uid)))
-            await safe_answer(q,"✅ Верно! +15 XP" if correct else "+5 XP · Запомнили!")
-            verdict=(f"✅ <b>Верно!</b> +15 XP\n<b>{escape(target['display_word'])}</b> — {escape(target['translation'] or '')}"
+            await safe_answer(q,"Верно · +15 XP" if correct else "+5 XP")
+            verdict=(f"<b>Верно</b> · +15 XP\n{escape(target['display_word'])} — {escape(target['translation'] or '')}"
                      if correct else
-                     f"ℹ️ Правильно: <b>{escape(target['display_word'])}</b> — {escape(target['translation'] or '')} (+5 XP за попытку)")
+                     f"<b>Правильный вариант:</b> {escape(target['display_word'])} — {escape(target['translation'] or '')} (+5 XP)")
             markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="➡️ Ещё вопрос",callback_data="prog:quiz",style="primary"),
-                InlineKeyboardButton(text="← Прогресс",callback_data="prog:home")]])
+                InlineKeyboardButton(text="Ещё вопрос",callback_data="prog:quiz",style="primary"),
+                InlineKeyboardButton(text="Прогресс",callback_data="prog:home")]])
             with suppress(TelegramAPIError):
                 await q.message.edit_text(verdict,parse_mode="HTML",reply_markup=markup)
             return
@@ -584,11 +634,11 @@ def build_dispatcher(db,model,config):
                 await m.answer("Команда доступна только администратору.")
                 return
             if cmd=="/admin":
-                content,markup=admin_home_view(db,model,config)
-                await m.answer(content,parse_mode="HTML",reply_markup=markup)
+                rich,fb_html,markup=admin_home_view(db,model,config,lexicon)
+                await send_rich(m,rich,fb_html,reply_markup=markup)
             elif cmd=="/stats":
-                content,markup=admin_stats_view(db,model,config)
-                await m.answer(content,parse_mode="HTML",reply_markup=markup)
+                rich,fb_html,markup=admin_stats_view(db,model,config,lexicon)
+                await send_rich(m,rich,fb_html,reply_markup=markup)
             elif cmd=="/feedback":
                 parts=arg.split()
                 if len(parts)==2 and parts[0]=="resolve" and parts[1].isdigit():
@@ -663,8 +713,23 @@ def build_dispatcher(db,model,config):
             content,markup=vocab_view(uid,0)
             await m.answer(content,parse_mode="HTML",reply_markup=markup)
         elif cmd=="/progress":
-            content,markup=progress_home_view(db,uid,user_today(db.user(uid)))
-            await m.answer(content,parse_mode="HTML",reply_markup=markup)
+            rich,fb_html,markup=progress_home_view(db,uid,user_today(db.user(uid)))
+            await send_rich(m,rich,fb_html,reply_markup=markup)
+        elif cmd=="/check":
+            if not arg:
+                await m.answer("Пример: <code>/check She don't like stuffv rooms.</code>",parse_mode="HTML")
+            elif not lexicon:
+                await m.answer("Проверка текста сейчас недоступна.")
+            else:
+                issues=await lexicon.check_text(arg)
+                if not issues:
+                    await m.answer("Замечаний не найдено (или лимит проверки временно занят).")
+                else:
+                    lines=["<b>Проверка текста · LanguageTool</b>"]
+                    for item in issues:
+                        repl=f" → <code>{escape(', '.join(item['replacements']))}</code>" if item["replacements"] else ""
+                        lines.append(f"• {escape(item['message'])}{repl}")
+                    await m.answer("\n".join(lines),parse_mode="HTML")
         elif cmd in ("/settings","/levels"):
             await settings(m,uid)
         elif cmd=="/stats":
@@ -722,11 +787,13 @@ async def main():
         raise ValueError("Заполните GEMINI_MODEL в .env.")
     instance=InstanceLock(config.db+".lock")
     db=DB(config.db,config.admins)
+    lexicon=Lexicon(db)
     bot=Bot(config.token)
     commands=[
         BotCommand(command="start",description="Начать и выбрать уровни"),
         BotCommand(command="vocab",description="Мой словарь"),
-        BotCommand(command="progress",description="Мой прогресс и серия дней"),
+        BotCommand(command="progress",description="Прогресс, достижения и тренировки"),
+        BotCommand(command="check",description="Проверить английское предложение"),
         BotCommand(command="levels",description="Выбрать уровни A1–C2"),
         BotCommand(command="level",description="Выбрать один уровень или mixed"),
         BotCommand(command="settings",description="Настройки рассылки"),
@@ -761,6 +828,7 @@ async def main():
     except BaseException:
         await bot.session.close()
         await model.client.aclose()
+        await lexicon.aclose()
         db.conn.close()
         instance.close()
         raise
@@ -768,8 +836,8 @@ async def main():
     backup_task=None
     backup_dir=os.environ.get("BACKUP_DIR")
     try:
-        dp=build_dispatcher(db,model,config)
-        task=asyncio.create_task(run_scheduler(bot,db,model))
+        dp=build_dispatcher(db,model,config,lexicon=lexicon)
+        task=asyncio.create_task(run_scheduler(bot,db,model,lexicon=lexicon))
         backup_task=asyncio.create_task(run_backups(db.conn,backup_dir)) if backup_dir else None
         await dp.start_polling(bot,handle_as_tasks=True,tasks_shutdown_timeout=15)
     finally:
@@ -785,6 +853,7 @@ async def main():
                 await backup_task
         await bot.session.close()
         await model.client.aclose()
+        await lexicon.aclose()
         db.conn.close()
         instance.close()
 

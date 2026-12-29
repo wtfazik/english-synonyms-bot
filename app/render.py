@@ -31,9 +31,13 @@ def pack_messages(parts, limit=3900):
         chunks.append(current)
     return chunks or [""]
 
-def render_result(result: Card | Collection, translation="full", levels=None):
+def render_result(result: Card | Collection, translation="full", levels=None, enrichment=None):
     """Compact message(s) with the main meaning first, without silently dropping warnings."""
     e=escape
+    meta=enrichment or {}
+    verified=meta.get("verified_cefr") or {}
+    ipa=meta.get("ipa") or ""
+    extra_notes=meta.get("notes") or []
     cards,selected,main,visible=select_main_card(result,levels)
     parts=[f"📚 <b>{e(main.source.upper())}</b>",
            f"<b>Главное значение</b> — {e(short(main.sense,100))}"]
@@ -43,9 +47,16 @@ def render_result(result: Card | Collection, translation="full", levels=None):
     if not visible:
         parts.append("Для выбранных уровней точный вариант не найден. Можно изменить уровни в настройках.")
     for index,word in enumerate(visible[:5]):
-        level="~"+word.cefr if word.cefr!="unknown" else "уровень зависит от значения"
+        verified_level=verified.get(word.en.casefold())
+        if verified_level:
+            level=verified_level
+        elif word.cefr!="unknown":
+            level="~"+word.cefr
+        else:
+            level="уровень зависит от значения"
         label="⭐ " if index==0 else "• "
-        line=f"{label}<b>{e(word.en)}</b> · {level}"
+        pron=f" · <code>{e(ipa)}</code>" if index==0 and ipa else ""
+        line=f"{label}<b>{e(word.en)}</b>{pron} · {level}"
         if translation!="none":
             line+=f" · {e(short(word.translation,45))}"
         line+=f"\n{e(short(word.context,110))}"
@@ -79,6 +90,8 @@ def render_result(result: Card | Collection, translation="full", levels=None):
         parts.append("<b>Практика по уровням (примерно)</b>\n<blockquote expandable>"+"\n".join(examples)+"</blockquote>")
     if main.warning and safe_note(main.warning):
         parts.append("⚠️ "+e(short(main.warning,140)))
+    for note in extra_notes[:2]:
+        parts.append("🔎 "+e(short(note,160)))
     return pack_messages(parts)
 
 def render(card: Card, translation="full"):

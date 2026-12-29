@@ -16,7 +16,7 @@ def due(user,now):
     local=now.astimezone(ZoneInfo(user["timezone"]))
     return local.date().isoformat() if local.strftime("%H:%M")>=user["send_time"] else None
 
-async def deliver(bot,db,model,user,day):
+async def deliver(bot,db,model,user,day,lexicon=None):
     uid=user["id"]
     if all(db.claimed(uid,day,i) for i in range(user["word_count"])):
         return
@@ -43,8 +43,9 @@ async def deliver(bot,db,model,user,day):
                 break
             try:
                 active=fresh["levels"].split(",")
-                messages=render_result(card,fresh["translation"],active)
-                markup=prepare_card_interaction(db,uid,word,card,active)
+                enrichment=await lexicon.enrich_card(card,active) if lexicon else None
+                messages=render_result(card,fresh["translation"],active,enrichment=enrichment)
+                markup=prepare_card_interaction(db,uid,word,card,active,enrichment=enrichment)
                 for index,text in enumerate(messages):
                     await bot.send_message(
                         uid,
@@ -63,7 +64,7 @@ async def deliver(bot,db,model,user,day):
                 return
             break
 
-async def run_scheduler(bot,db,model):
+async def run_scheduler(bot,db,model,lexicon=None):
     next_try={}
     while True:
         now=datetime.now(timezone.utc)
@@ -71,7 +72,7 @@ async def run_scheduler(bot,db,model):
             day=due(user,now)
             if day and now.timestamp()>=next_try.get(user["id"],0):
                 try:
-                    await deliver(bot,db,model,user,day)
+                    await deliver(bot,db,model,user,day,lexicon=lexicon)
                     next_try[user["id"]]=now.timestamp()+1800
                 except (ModelError,TelegramAPIError):
                     log.warning("Daily delivery unavailable for user %s",user["id"])

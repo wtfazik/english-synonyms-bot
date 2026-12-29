@@ -79,6 +79,8 @@ def build_card_markup(
     saved=False,
     reported=False,
     include_feedback=True,
+    has_audio=False,
+    has_examples=False,
 ):
     rows = []
     top_row = []
@@ -100,6 +102,24 @@ def build_card_markup(
         )
     if top_row:
         rows.append(top_row)
+
+    media_row = []
+    if has_audio:
+        media_row.append(
+            InlineKeyboardButton(
+                text="🔊 Аудио",
+                callback_data=f"aud:{action_token}",
+            )
+        )
+    if has_examples:
+        media_row.append(
+            InlineKeyboardButton(
+                text="📚 Примеры",
+                callback_data=f"tat:{action_token}",
+            )
+        )
+    if media_row:
+        rows.append(media_row)
 
     bottom_row = []
     if top_word:
@@ -159,8 +179,20 @@ def update_card_markup(markup, *, voc_token=None, saved=None, fb_token=None, fb_
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def prepare_card_interaction(db, uid, word, result, active_levels, *, include_feedback=True, reported=False):
+def prepare_card_interaction(
+    db,
+    uid,
+    word,
+    result,
+    active_levels,
+    *,
+    include_feedback=True,
+    reported=False,
+    enrichment=None,
+):
     _, _, main, visible = select_main_card(result, active_levels)
+    meta = enrichment or {}
+    verified = meta.get("verified_cefr") or {}
     quiz_token = None
     if len(visible) >= 2:
         eligible = [w for w in visible if contains_word(w.example.en, w.en)]
@@ -178,10 +210,23 @@ def prepare_card_interaction(db, uid, word, result, active_levels, *, include_fe
     top_word = visible[0] if visible else None
     top_en = top_word.en if top_word else ""
     top_tr = top_word.translation if top_word else ""
-    top_cefr = top_word.cefr if top_word else ""
-    snippet = f"{main.sense} | " + ", ".join(f"{w.en} ({w.cefr})" for w in visible[:5])
+    top_cefr = (verified.get(top_en.casefold()) or top_word.cefr) if top_word else ""
+    audio_url = meta.get("audio_url") or ""
+    example_word = meta.get("example_word") or ""
+    snippet = f"{main.sense} | " + ", ".join(f"{w.en} ({verified.get(w.en.casefold()) or w.cefr})" for w in visible[:5])
     action_token = secrets.token_hex(4)
-    db.save_card_action(action_token, uid, word, main.sense, top_en, top_tr, top_cefr, snippet)
+    db.save_card_action(
+        action_token,
+        uid,
+        word,
+        main.sense,
+        top_en,
+        top_tr,
+        top_cefr,
+        snippet,
+        audio_url=audio_url,
+        example_word=example_word,
+    )
     if reported:
         db.mark_feedback_reported(action_token)
     saved = db.has_vocab(uid, top_en) if top_en else False
@@ -192,6 +237,8 @@ def prepare_card_interaction(db, uid, word, result, active_levels, *, include_fe
         saved=saved,
         reported=reported,
         include_feedback=include_feedback,
+        has_audio=bool(audio_url),
+        has_examples=bool(example_word),
     )
 
 
