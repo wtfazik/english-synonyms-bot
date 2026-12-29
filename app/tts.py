@@ -5,10 +5,16 @@ API keys are never logged, printed, or returned in status/balance views.
 
 import asyncio
 import hashlib
+import json
 import logging
+import math
+import os
 import re
+import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -21,6 +27,8 @@ MAX_AUDIO_BYTES = 2_000_000
 SLOW_SPEED = 0.80
 BALANCES_TTL_SECONDS = 300.0
 _PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+_KEY_RE = re.compile(r"^[A-Za-z0-9._~+-]{20,128}$")
+_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
 _MARKUP_RE = re.compile(r"[*_`~<>]+")
 _HAS_LATIN_RE = re.compile(r"[A-Za-z]")
 
@@ -85,10 +93,18 @@ def _voice_label(model: str) -> str:
 
 
 class DeepgramTTS:
-    def __init__(self, config, db, client: httpx.AsyncClient | None = None):
-        self.keys: tuple[str, ...] = tuple(k for k in (getattr(config, "deepgram_keys", ()) or ()) if k)
-        self.model: str = getattr(config, "deepgram_model", "aura-2-athena-en") or "aura-2-athena-en"
-        self.speed: float | None = getattr(config, "deepgram_speed", None)
+    def __init__(self, config, db, client: httpx.AsyncClient | None = None, store_path: str | Path | None = None):
+        self._env_keys: tuple[str, ...] = tuple(k for k in (getattr(config, "deepgram_keys", ()) or ()) if k)
+        self._env_model: str = getattr(config, "deepgram_model", "aura-2-athena-en") or "aura-2-athena-en"
+        self._env_speed: float | None = getattr(config, "deepgram_speed", None)
+        self.store_path: Path | None = Path(store_path) if store_path else None
+        self._runtime_slots: dict[str, str] = {}
+        self._runtime_model: str | None = None
+        self._runtime_speed_set: bool = False
+        self._runtime_speed: float | None = None
+        self.keys: tuple[str, ...] = ()
+        self.model: str = self._env_model
+        self.speed: float | None = self._env_speed
         self.db = db
         self._owns_client = client is None
         self.client = client or httpx.AsyncClient(
@@ -105,6 +121,150 @@ class DeepgramTTS:
         }
         self._balances_cache: dict[str, Any] | None = None
         self._balances_at: float | None = None
+        self._load_runtime()
+        self._rebuild_effective()
+
+    def _load_runtime(self) -> None:
+        if not self.store_path or not self.store_path.is_file():
+            return
+        try:
+            data = json.loads(self.store_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            log.warning("Could not read runtime Deepgram config store; using env defaults")
+            return
+        if not isinstance(data, dict):
+            return
+        raw_slots = data.get("slots")
+        if isinstance(raw_slots, dict):
+            self._runtime_slots = {
+                str(slot): val.strip()
+                for slot, val in raw_slots.items()
+                if str(slot) in {"1", "2", "3", "4", "5", "6"} and isinstance(val, str) and _KEY_RE.fullmatch(val.strip())
+            }
+        raw_model = data.get("model")
+        if isinstance(raw_model, str) and _MODEL_RE.fullmatch(raw_model.strip().lower()):
+            self._runtime_model = raw_model.strip().lower()
+        if "speed" in data:
+            val = data.get("speed")
+            if val is None:
+                self._runtime_speed_set = True
+                self._runtime_speed = None
+            elif isinstance(val, (int, float)) and math.isfinite(val) and 0.7 <= float(val) <= 1.5:
+                self._runtime_speed_set = True
+                self._runtime_speed = round(round(float(val) * 20) / 20, 2)
+
+    def _save_runtime(self) -> None:
+        if not self.store_path:
+            return
+        if not self._runtime_slots and self._runtime_model is None and not self._runtime_speed_set:
+            with suppress(OSError):
+                if self.store_path.exists():
+                    self.store_path.unlink()
+            return
+        self.store_path.parent.mkdir(parents=True, exist_ok=True)
+        payload: dict[str, Any] = {"slots": self._runtime_slots}
+        if self._runtime_model is not None:
+            payload["model"] = self._runtime_model
+        if self._runtime_speed_set:
+            payload["speed"] = self._runtime_speed
+        fd, tmp_name = tempfile.mkstemp(prefix=".dg_", suffix=".tmp", dir=str(self.store_path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(tmp_name, 0o600)
+            os.replace(tmp_name, self.store_path)
+            os.chmod(self.store_path, 0o600)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(tmp_name)
+            raise
+
+    def _rebuild_effective(self) -> None:
+        merged: list[str] = []
+        for idx in range(1, 7):
+            slot_key = str(idx)
+            if slot_key in self._runtime_slots:
+                merged.append(self._runtime_slots[slot_key])
+            elif idx - 1 < len(self._env_keys):
+                merged.append(self._env_keys[idx - 1])
+        self.keys = tuple(dict.fromkeys(k for k in merged if k))
+        self.model = self._runtime_model or self._env_model
+        self.speed = self._runtime_speed if self._runtime_speed_set else self._env_speed
+        if self.active_key >= len(self.keys):
+            self.active_key = 0
+        self.key_until.clear()
+        self._balances_cache = None
+        self._balances_at = None
+
+    def key_source(self) -> str:
+        has_env = bool(self._env_keys)
+        has_rt = bool(self._runtime_slots)
+        if has_env and has_rt:
+            return "env+runtime"
+        if has_rt:
+            return "runtime"
+        if has_env:
+            return "env"
+        return "none"
+
+    def set_runtime_slot(self, slot: int, key: str) -> int:
+        if not 1 <= slot <= 6:
+            raise ValueError("Номер слота должен быть от 1 до 6.")
+        cleaned = (key or "").strip()
+        if not _KEY_RE.fullmatch(cleaned):
+            raise ValueError("Некорректный формат ключа (нужно 20–128 печатных символов без пробелов).")
+        self._runtime_slots[str(slot)] = cleaned
+        self._save_runtime()
+        self._rebuild_effective()
+        self.stats["last_error"] = ""
+        return len(self.keys)
+
+    def delete_runtime_slot(self, slot: int) -> bool:
+        if not 1 <= slot <= 6:
+            raise ValueError("Номер слота должен быть от 1 до 6.")
+        removed = self._runtime_slots.pop(str(slot), None) is not None
+        if removed:
+            self._save_runtime()
+            self._rebuild_effective()
+        return removed
+
+    def clear_runtime(self) -> None:
+        self._runtime_slots.clear()
+        self._runtime_model = None
+        self._runtime_speed_set = False
+        self._runtime_speed = None
+        self._save_runtime()
+        self._rebuild_effective()
+        self.stats["last_error"] = ""
+
+    def set_runtime_model(self, model: str) -> str:
+        cleaned = (model or "").strip().lower()
+        if not _MODEL_RE.fullmatch(cleaned):
+            raise ValueError("Некорректное имя модели Deepgram.")
+        self._runtime_model = cleaned
+        self._save_runtime()
+        self._rebuild_effective()
+        return self.model
+
+    def set_runtime_speed(self, raw_speed: str) -> float | None:
+        cleaned = (raw_speed or "").strip().lower()
+        if cleaned in ("default", "normal", "auto", "1", "1.0", "1.00"):
+            self._runtime_speed_set = True
+            self._runtime_speed = None
+        else:
+            try:
+                parsed = float(cleaned)
+            except ValueError:
+                raise ValueError("Темп должен быть числом от 0.7 до 1.5 или default.") from None
+            if not math.isfinite(parsed) or not 0.7 <= parsed <= 1.5:
+                raise ValueError("Темп должен быть от 0.7 до 1.5 или default.")
+            self._runtime_speed_set = True
+            self._runtime_speed = round(round(parsed * 20) / 20, 2)
+        self._save_runtime()
+        self._rebuild_effective()
+        return self.speed
 
     def enabled(self) -> bool:
         return bool(self.keys)
@@ -405,6 +565,7 @@ class DeepgramTTS:
         cache_count, cache_bytes = self.db.audio_cache_stats() if self.db else (0, 0)
         return {
             "enabled": self.enabled(),
+            "source": self.key_source(),
             "keys_total": len(self.keys),
             "keys_ready": sum(1 for item in slots if item["cooldown_s"] == 0),
             "model": self.model,

@@ -68,7 +68,7 @@ class AudioRecordingBot(Bot):
     async def __call__(self, method, request_timeout=None):
         self.sent.append(method)
         name = type(method).__name__
-        if name in ("SetMessageReaction", "AnswerCallbackQuery", "SendMessageDraft", "SendChatAction"):
+        if name in ("SetMessageReaction", "AnswerCallbackQuery", "SendMessageDraft", "SendChatAction", "DeleteMessage"):
             return True
         if name == "SendAudio":
             if isinstance(method.audio, str) and self.fail_file_id:
@@ -363,4 +363,83 @@ class DeepgramTTSTests(unittest.IsolatedAsyncioTestCase):
     def test_admin_deepgram_view_unconfigured(self):
         rich, fb, _ = admin_deepgram_view(None)
         self.assertIn("DEEPGRAM_API_KEY_1..6", fb)
+        self.assertIn("/dgkey", fb)
         self.assertIn("DEEPGRAM_API_KEY_1..6", rich.model_dump_json())
+
+    async def test_runtime_store_persistence_and_dgkey_command(self):
+        import stat
+        import tempfile
+        from pathlib import Path
+
+        rt_key1 = "dg_fake_runtime_slot1_abcdef123456"
+        rt_key3 = "dg_fake_runtime_slot3_abcdef123456"
+
+        def handler(request: httpx.Request):
+            if request.url.path == "/v1/projects":
+                return httpx.Response(200, json={"projects": [{"project_id": "pr1", "name": "Main"}]})
+            if request.url.path == "/v1/projects/pr1/balances":
+                tok = _auth_token(request)
+                amt = 180.0 if tok == rt_key1 else 199.0
+                return httpx.Response(200, json={"balances": [{"balance_id": tok[:8], "amount": amt, "units": "USD"}]})
+            return httpx.Response(404)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "deepgram_keys.json"
+            client = httpx.AsyncClient(base_url="https://api.deepgram.com/v1/", transport=httpx.MockTransport(handler))
+            tts = DeepgramTTS(CFG_NO_TTS, self.db, client=client, store_path=store)
+            bot = AudioRecordingBot()
+            model = AsyncMock()
+            dp = build_dispatcher(self.db, model, CFG_NO_TTS, tts=tts)
+
+            async def send(text, uid=1, msg_id=10):
+                await dp.feed_update(bot, Update(
+                    update_id=msg_id,
+                    message=Message(
+                        message_id=msg_id,
+                        date=datetime.now(timezone.utc),
+                        chat=Chat(id=uid, type="private"),
+                        from_user=User(id=uid, is_bot=False, first_name="Test"),
+                        text=text,
+                    ),
+                ))
+
+            try:
+                # Non-admin blocked from /dgkey.
+                self.db.update(2, allowed=1)
+                await send(f"/dgkey 1 {rt_key1}", uid=2, msg_id=1)
+                self.assertFalse(tts.enabled())
+
+                # Admin sets slot 1; message deleted, file chmod 0600, balance fetched, key not echoed.
+                await send(f"/dgkey 1 {rt_key1}", uid=1, msg_id=2)
+                self.assertTrue(any(type(m).__name__ == "DeleteMessage" and m.message_id == 2 for m in bot.sent))
+                self.assertTrue(tts.enabled())
+                self.assertEqual(tts.key_source(), "runtime")
+                mode = stat.S_IMODE(store.stat().st_mode)
+                self.assertEqual(mode, 0o600)
+                reply1 = [m for m in bot.sent if type(m).__name__ == "SendMessage"][-1].text
+                self.assertIn("180.00", reply1)
+                self.assertNotIn(rt_key1, reply1)
+
+                # Adding slot 3 out-of-order still reads its own balance correctly.
+                await send(f"/dgkey 3 {rt_key3}", uid=1, msg_id=3)
+                reply3 = [m for m in bot.sent if type(m).__name__ == "SendMessage"][-1].text
+                self.assertIn("199.00", reply3)
+                self.assertNotIn(rt_key3, reply3)
+
+                # Model & speed update + persistence across fresh DeepgramTTS instance.
+                await send("/dgkey model aura-2-thalia-en", uid=1, msg_id=4)
+                await send("/dgkey speed 0.93", uid=1, msg_id=5)
+                reloaded = DeepgramTTS(CFG_NO_TTS, self.db, client=client, store_path=store)
+                self.assertEqual(reloaded.keys, (rt_key1, rt_key3))
+                self.assertEqual(reloaded.model, "aura-2-thalia-en")
+                self.assertEqual(reloaded.speed, 0.95)
+
+                # Delete one slot and clear all.
+                await send("/dgkey del 1", uid=1, msg_id=6)
+                self.assertEqual(tts.keys, (rt_key3,))
+                await send("/dgkey clear", uid=1, msg_id=7)
+                self.assertFalse(tts.enabled())
+                self.assertFalse(store.exists())
+            finally:
+                await bot.session.close()
+                await client.aclose()

@@ -6,6 +6,7 @@ import time
 import random
 from contextlib import suppress
 from html import escape
+from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
@@ -665,7 +666,7 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
         cmd,_,arg=value.partition(" ")
         cmd=cmd.split("@")[0].lower()
         arg=arg.strip()
-        if cmd in ("/admin","/allow","/revoke","/users","/requests","/stats","/user","/pause","/resume","/history","/health","/feedback"):
+        if cmd in ("/admin","/allow","/revoke","/users","/requests","/stats","/user","/pause","/resume","/history","/health","/feedback","/dgkey"):
             if uid not in config.admins:
                 await m.answer("Команда доступна только администратору.")
                 return
@@ -675,6 +676,71 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
             elif cmd=="/stats":
                 rich,fb_html,markup=admin_stats_view(db,model,config,lexicon,tts=tts)
                 await send_rich(m,rich,fb_html,reply_markup=markup)
+            elif cmd=="/dgkey":
+                if not tts:
+                    await m.answer("Модуль Deepgram сейчас недоступен.")
+                    return
+                parts=arg.split()
+                if not parts:
+                    await m.answer(
+                        "Управление Deepgram (только в личке админа):\n"
+                        "/dgkey 1 КЛЮЧ — сохранить слот 1–6 (сообщение удаляется)\n"
+                        "/dgkey del 1 — удалить слот 1–6 из локального файла\n"
+                        "/dgkey model aura-2-athena-en — сменить голос\n"
+                        "/dgkey speed 0.95 — темп 0.7–1.5 или default\n"
+                        "/dgkey clear — очистить локальные слоты и вернуться к .env\n"
+                        f"Источник: {tts.key_source()} · слотов активно: {len(tts.keys)}"
+                    )
+                    return
+                sub=parts[0].lower()
+                if sub in ("1","2","3","4","5","6") and len(parts)==2:
+                    deleted=False
+                    try:
+                        await m.delete()
+                        deleted=True
+                    except TelegramAPIError:
+                        deleted=False
+                    slot=int(sub)
+                    try:
+                        total=tts.set_runtime_slot(slot,parts[1])
+                    except ValueError as exc:
+                        await m.answer(str(exc))
+                        return
+                    bal=await tts.balances(force=True)
+                    eff_slot=tts.keys.index(parts[1].strip())+1 if parts[1].strip() in tts.keys else slot
+                    bal_note="баланс не проверен"
+                    for item in bal.get("slots",[]):
+                        if item["slot"]==eff_slot:
+                            if item.get("balance_usd") is not None:
+                                bal_note=f"баланс ${item['balance_usd']:.2f}"
+                            elif item.get("error"):
+                                bal_note=item["error"]
+                            break
+                    del_note="" if deleted else "\nУдалите сообщение с ключом из чата вручную."
+                    await m.answer(f"Слот #{slot} сохранён и активирован (всего ключей: {total}, {bal_note}).{del_note}")
+                elif sub=="del" and len(parts)==2 and parts[1] in ("1","2","3","4","5","6"):
+                    removed=tts.delete_runtime_slot(int(parts[1]))
+                    await m.answer(f"Локальный слот #{parts[1]} удалён (активно ключей: {len(tts.keys)})." if removed else f"Локальный слот #{parts[1]} не задан.")
+                elif sub=="clear" and len(parts)==1:
+                    tts.clear_runtime()
+                    await m.answer(f"Локальные настройки Deepgram очищены (активно ключей из .env: {len(tts.keys)}).")
+                elif sub=="model" and len(parts)==2:
+                    try:
+                        chosen=tts.set_runtime_model(parts[1])
+                    except ValueError as exc:
+                        await m.answer(str(exc))
+                        return
+                    await m.answer(f"Модель Deepgram обновлена: {chosen}")
+                elif sub=="speed" and len(parts)==2:
+                    try:
+                        chosen_speed=tts.set_runtime_speed(parts[1])
+                    except ValueError as exc:
+                        await m.answer(str(exc))
+                        return
+                    label="1.0 (обычная)" if chosen_speed is None else f"{chosen_speed:.2f}"
+                    await m.answer(f"Темп Deepgram обновлён: {label}")
+                else:
+                    await m.answer("Формат: /dgkey 1 КЛЮЧ | /dgkey del 1 | /dgkey model ИМЯ | /dgkey speed 0.95 | /dgkey clear")
             elif cmd=="/feedback":
                 parts=arg.split()
                 if len(parts)==2 and parts[0]=="resolve" and parts[1].isdigit():
@@ -824,7 +890,8 @@ async def main():
     instance=InstanceLock(config.db+".lock")
     db=DB(config.db,config.admins)
     lexicon=Lexicon(db)
-    tts=DeepgramTTS(config,db)
+    store_path=None if config.db==":memory:" else Path(config.db).resolve().parent/"deepgram_keys.json"
+    tts=DeepgramTTS(config,db,store_path=store_path)
     bot=Bot(config.token)
     commands=[
         BotCommand(command="start",description="Начать и выбрать уровни"),
@@ -850,6 +917,7 @@ async def main():
             with suppress(TelegramAPIError):
                 await register_telegram(bot.set_my_commands,commands+[
                 BotCommand(command="admin",description="Админ-панель"),
+                BotCommand(command="dgkey",description="Ключи и голос Deepgram"),
                 BotCommand(command="requests",description="Заявки на доступ"),
                 BotCommand(command="users",description="Список пользователей"),
                 BotCommand(command="stats",description="Статистика"),

@@ -392,15 +392,16 @@ def admin_deepgram_view(tts, balances=None):
             blocks=[
                 InputRichBlockSectionHeading(text="Deepgram TTS", size=1),
                 InputRichBlockParagraph(
-                    text="Ключи не настроены. Добавьте DEEPGRAM_API_KEY_1..6 в .env на сервере (при желании DEEPGRAM_MODEL=aura-2-athena-en)."
+                    text="Ключи не настроены. Отправьте в личку боту /dgkey 1 КЛЮЧ (сообщение удалится сразу, файл data/deepgram_keys.json не попадает в Git и бэкапы) либо укажите DEEPGRAM_API_KEY_1..6 в .env на сервере."
                 ),
                 InputRichBlockFooter(text="Пока ключей нет, кнопка аудио открывает прямую ссылку словаря."),
             ]
         )
         fallback = (
             "<b>Deepgram TTS</b>\n\n"
-            "Ключи не настроены. Добавьте <code>DEEPGRAM_API_KEY_1..6</code> в <code>.env</code> на сервере "
-            "(по умолчанию модель <code>aura-2-athena-en</code>)."
+            "Ключи не настроены.\n"
+            "Быстро с телефона: <code>/dgkey 1 КЛЮЧ</code> (сообщение удаляется, хранится локально в volume).\n"
+            "Либо через <code>.env</code> на сервере: <code>DEEPGRAM_API_KEY_1..6</code>."
         )
         markup = InlineKeyboardMarkup(
             inline_keyboard=[[InlineKeyboardButton(text="Назад", callback_data="adm:home")]]
@@ -444,7 +445,9 @@ def admin_deepgram_view(tts, balances=None):
     pace_label = "1.0 (обычная)" if info["speed"] is None else f"{info['speed']:.2f}"
     cache_kb = info["cache_bytes"] / 1024.0
     last_err = short(info["last_error"] or "нет", 72)
+    source = info.get("source") or "env"
     details_text = (
+        f"Источник       : {source}\n"
         f"Модель         : {info['model']}\n"
         f"Темп / замедл. : {pace_label} / 0.80\n"
         f"Кэш аудио      : {info['cache_count']} шт ({cache_kb:.1f} КБ)\n"
