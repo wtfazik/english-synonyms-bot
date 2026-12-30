@@ -59,7 +59,16 @@ class DB:
           slot INTEGER PRIMARY KEY, requests INTEGER DEFAULT 0,
           chars INTEGER DEFAULT 0, cache_hits INTEGER DEFAULT 0,
           errors INTEGER DEFAULT 0, est_usd REAL DEFAULT 0.0,
-          updated_at REAL);
+          updated_at REAL, stt_requests INTEGER DEFAULT 0,
+          stt_seconds REAL DEFAULT 0.0);
+        CREATE TABLE IF NOT EXISTS practice_sessions (
+          user_id INTEGER PRIMARY KEY, target_text TEXT,
+          ipa TEXT DEFAULT '', source_token TEXT DEFAULT '',
+          expires_at REAL);
+        CREATE TABLE IF NOT EXISTS pronunciation_attempts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER,
+          target_text TEXT, transcript TEXT, score INTEGER,
+          created_at REAL);
         """)
         columns={row[1] for row in self.conn.execute("PRAGMA table_info(users)")}
         if "levels" not in columns:
@@ -74,6 +83,13 @@ class DB:
             self.conn.commit()
         if "tts_items_json" not in action_cols:
             self.conn.execute("ALTER TABLE card_actions ADD COLUMN tts_items_json TEXT DEFAULT ''")
+            self.conn.commit()
+        dg_cols={row[1] for row in self.conn.execute("PRAGMA table_info(deepgram_usage)")}
+        if "stt_requests" not in dg_cols:
+            self.conn.execute("ALTER TABLE deepgram_usage ADD COLUMN stt_requests INTEGER DEFAULT 0")
+            self.conn.commit()
+        if "stt_seconds" not in dg_cols:
+            self.conn.execute("ALTER TABLE deepgram_usage ADD COLUMN stt_seconds REAL DEFAULT 0.0")
             self.conn.commit()
         for uid in admins:
             self.user(uid)
@@ -311,20 +327,22 @@ class DB:
             self.conn.execute(
                 "UPDATE audio_cache SET telegram_file_id=? WHERE cache_key=?",
                 (file_id,cache_key))
-    def record_deepgram_usage(self,slot,*,requests=0,chars=0,cache_hits=0,errors=0,est_usd=0.0,now=None):
+    def record_deepgram_usage(self,slot,*,requests=0,chars=0,cache_hits=0,errors=0,est_usd=0.0,stt_requests=0,stt_seconds=0.0,now=None):
         ts=time.time() if now is None else now
         with self.conn:
             self.conn.execute(
-                """INSERT INTO deepgram_usage(slot,requests,chars,cache_hits,errors,est_usd,updated_at)
-                   VALUES (?,?,?,?,?,?,?)
+                """INSERT INTO deepgram_usage(slot,requests,chars,cache_hits,errors,est_usd,updated_at,stt_requests,stt_seconds)
+                   VALUES (?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(slot) DO UPDATE SET
                      requests=requests+excluded.requests,
                      chars=chars+excluded.chars,
                      cache_hits=cache_hits+excluded.cache_hits,
                      errors=errors+excluded.errors,
                      est_usd=est_usd+excluded.est_usd,
-                     updated_at=excluded.updated_at""",
-                (int(slot),int(requests),int(chars),int(cache_hits),int(errors),float(est_usd),ts))
+                     updated_at=excluded.updated_at,
+                     stt_requests=stt_requests+excluded.stt_requests,
+                     stt_seconds=stt_seconds+excluded.stt_seconds""",
+                (int(slot),int(requests),int(chars),int(cache_hits),int(errors),float(est_usd),ts,int(stt_requests),float(stt_seconds)))
     def deepgram_usage_rows(self):
         rows=self.conn.execute("SELECT * FROM deepgram_usage ORDER BY slot").fetchall()
         return [dict(r) for r in rows]
@@ -332,4 +350,33 @@ class DB:
         row=self.conn.execute(
             "SELECT count(*), coalesce(sum(length(audio_bytes)),0) FROM audio_cache").fetchone()
         return int(row[0]),int(row[1])
+    def set_practice_target(self,uid,target_text,ipa="",source_token="",ttl=600,now=None):
+        ts=time.time() if now is None else now
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO practice_sessions(user_id,target_text,ipa,source_token,expires_at) VALUES (?,?,?,?,?)",
+                (int(uid),target_text[:200],ipa[:80],source_token[:32],ts+ttl))
+    def get_practice_target(self,uid,now=None):
+        ts=time.time() if now is None else now
+        row=self.conn.execute(
+            "SELECT user_id,target_text,ipa,source_token,expires_at FROM practice_sessions WHERE user_id=? AND expires_at>?",
+            (int(uid),ts)).fetchone()
+        return dict(row) if row else None
+    def clear_practice_target(self,uid):
+        with self.conn:
+            self.conn.execute("DELETE FROM practice_sessions WHERE user_id=?",(int(uid),))
+    def record_pronunciation(self,uid,target_text,transcript,score,now=None,max_rows=500):
+        ts=time.time() if now is None else now
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO pronunciation_attempts(user_id,target_text,transcript,score,created_at) VALUES (?,?,?,?,?)",
+                (int(uid),target_text[:200],transcript[:250],max(0,min(100,int(score))),ts))
+            self.conn.execute(
+                "DELETE FROM pronunciation_attempts WHERE id NOT IN (SELECT id FROM pronunciation_attempts ORDER BY id DESC LIMIT ?)",
+                (max_rows,))
+    def pronunciation_stats(self,uid):
+        row=self.conn.execute(
+            "SELECT count(*), coalesce(avg(score),0), coalesce(max(score),0) FROM pronunciation_attempts WHERE user_id=?",
+            (int(uid),)).fetchone()
+        return int(row[0]),round(float(row[1]),1),int(row[2])
 

@@ -23,6 +23,8 @@ class Config:
     deepgram_keys: tuple[str,...] = ()
     deepgram_model: str = DEFAULT_DEEPGRAM_MODEL
     deepgram_speed: float | None = DEFAULT_DEEPGRAM_SPEED
+    mw_dict_key: str = ""
+    mw_thes_key: str = ""
 
 def _load_key_slots(prefix: str, legacy_var: str, active_var: str) -> tuple[str,...]:
     active_key = int(os.getenv(active_var,"1"))
@@ -67,6 +69,8 @@ def load_config():
             os.getenv("DATABASE_PATH","data/bot.sqlite3"),
             max(1,int(os.getenv("REQUEST_COOLDOWN_SECONDS","15"))),
             max(5,int(os.getenv("MODEL_TIMEOUT_SECONDS","90"))),
-            keys, fallbacks, deepgram_keys, deepgram_model, deepgram_speed)
+            keys, fallbacks, deepgram_keys, deepgram_model, deepgram_speed,
+            os.getenv("MERRIAM_WEBSTER_DICT_KEY","").strip(),
+            os.getenv("MERRIAM_WEBSTER_THES_KEY","").strip())
     except ValueError:
         raise ValueError("Проверьте числовые значения в .env.") from None

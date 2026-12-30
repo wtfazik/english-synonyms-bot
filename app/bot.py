@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import logging
 import os
@@ -32,6 +33,8 @@ from .schema import Card, Collection, Clarification
 from .render import render_result, pack_messages, short
 from .cards import fetch_card_cached, prepare_card_interaction, update_card_markup, user_today, vocab_markup
 from .lexicon import Lexicon, is_safe_audio_url
+from .mw import MerriamWebster
+from .pronunciation import render_score_bar, score_pronunciation
 from .tts import DeepgramTTS, TTSError, clean_tts_text
 from .ui_transport import edit_rich, send_rich
 from .admin_ui import (
@@ -63,6 +66,8 @@ APPROVED_WELCOME=(
     "а потом просто пришлите любое русское или английское слово.\n\n"
     "Полезные команды:\n"
     "• /say фраза — озвучить любое слово или предложение\n"
+    "• /practice фраза — тренировка произношения (оценка 0–100)\n"
+    "• /define слово — словарь и тезаурус\n"
     "• /vocab — личный словарь\n"
     "• /progress — прогресс и квизы\n"
     "• /check фраза — проверка английского текста"
@@ -73,6 +78,8 @@ HELP="""📚 Пришлите русское или английское сло�
 Слова и ваши учебные настройки обрабатываются Gemini от Google.
 
 /say фраза — озвучить любое слово или предложение
+/practice фраза — тренировка произношения (оценка 0–100)
+/define слово — словарь (Merriam-Webster / FreeDictionary)
 /vocab — мой словарь (сохранённые слова)
 /progress — мой прогресс, достижения и тренировки
 /check фраза — проверка английского текста (LanguageTool)
@@ -127,7 +134,11 @@ def _audio_controls_markup(token,items,idx,used_speed,*,is_example=False):
         top_row.append(InlineKeyboardButton(text="↩ Слово",callback_data=f"audw:{token}:{idx}:{cur_mode}"))
     elif current.get("ex"):
         top_row.append(InlineKeyboardButton(text="💬 Пример",callback_data=f"aude:{token}:{idx}:{cur_mode}"))
-    rows=[top_row]
+    prac_kind="e" if is_example else "w"
+    rows=[
+        top_row,
+        [InlineKeyboardButton(text="🎤 Произнести",callback_data=f"prac:{token}:{idx}:{prac_kind}",style="primary")],
+    ]
     others=[
         InlineKeyboardButton(text=short(item["w"],16),callback_data=f"audw:{token}:{i}:{cur_mode}")
         for i,item in enumerate(items) if i!=idx and item.get("w")
@@ -189,7 +200,38 @@ async def register_telegram(call,*args,**kwargs):
             logging.warning("Telegram setup failed (%s): %s; polling will continue",label,type(error).__name__)
             return None
 
-def build_dispatcher(db,model,config,lexicon=None,tts=None):
+def _format_pronunciation_report(target_text, report, ipa=""):
+    score=report["score"]
+    bar=render_score_bar(score,width=10)
+    header=f"<b>Оценка произношения · {score}/100</b> — {escape(report['grade'])}"
+    lines=[header,f"<code>{bar}</code>  {score}%"]
+    target_line=f"Эталон: <b>{escape(short(target_text,160))}</b>"
+    if ipa:
+        target_line+=f" · <code>{escape(ipa)}</code>"
+    lines.append(target_line)
+    if report["transcript"]:
+        lines.append(f"Услышано: <i>{escape(short(report['transcript'],180))}</i>")
+    word_rows=[]
+    for item in report["words"][:12]:
+        st=item["status"]
+        if st=="ok":
+            word_rows.append(f"✓ {item['target']} ({round(item['confidence']*100)}%)")
+        elif st=="unclear":
+            word_rows.append(f"~ {item['target']} ({round(item['confidence']*100)}%)")
+        elif st in ("near","wrong"):
+            word_rows.append(f"✗ {item['target']} → {item['heard']}")
+        else:
+            word_rows.append(f"✗ {item['target']} (пропущено)")
+    if word_rows:
+        lines.append("<pre>"+escape("\n".join(word_rows))+"</pre>")
+    if report.get("pace_note"):
+        lines.append(f"Темп: {escape(report['pace_note'])}")
+    if report.get("tips"):
+        lines.append("<b>Советы</b>\n"+"\n".join(f"• {escape(t)}" for t in report["tips"]))
+    lines.append("<i>Оценка разборчивости и совпадения по Deepgram Nova-3 (не фонематический экзамен как ELSA).</i>")
+    return "\n\n".join(lines)
+
+def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
     dp=Dispatcher()
     request_locks={}
     pending={}
@@ -338,6 +380,39 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
         except TelegramAPIError:
             await target_msg.answer("Не удалось отправить аудио в Telegram. Попробуйте ещё раз.")
             return None
+    async def start_practice(target_msg,uid,target_text,source_token=""):
+        cleaned=clean_tts_text(target_text)
+        if not cleaned:
+            await target_msg.answer("Нужно английское слово или фраза (до 200 символов).")
+            return
+        if not tts or not tts.enabled():
+            await target_msg.answer("Для оценки произношения сначала подключите Deepgram (/dgkey).")
+            return
+        ipa=""
+        if lexicon and " " not in cleaned:
+            info=await lexicon.dictionary(cleaned)
+            ipa=info.get("ipa","") if isinstance(info,dict) else ""
+        if not source_token:
+            source_token=secrets.token_hex(4)
+            db.save_card_action(
+                source_token,uid,cleaned[:80],"practice",cleaned[:80],"","",cleaned[:240],
+                tts_items_json=json.dumps([{"w":cleaned,"ex":""}],ensure_ascii=False),
+            )
+        db.set_practice_target(uid,cleaned,ipa=ipa,source_token=source_token,ttl=600)
+        ipa_line=f" · <code>{escape(ipa)}</code>" if ipa else ""
+        markup=InlineKeyboardMarkup(inline_keyboard=[
+            [
+                InlineKeyboardButton(text="🔊 Эталон 0.8×",callback_data=f"audw:{source_token}:0:slow",style="primary"),
+                InlineKeyboardButton(text="Отмена",callback_data="praccancel"),
+            ]
+        ])
+        await target_msg.answer(
+            "<b>Тренировка произношения</b>\n\n"
+            f"Произнесите: <b>{escape(cleaned)}</b>{ipa_line}\n\n"
+            "Отправьте голосовое сообщение (1–15 сек) — оценю разборчивость и совпадение по шкале 0–100.",
+            parse_mode="HTML",
+            reply_markup=markup,
+        )
     @dp.message(Command("start"))
     async def start(m:Message):
         if m.chat.type!="private":
@@ -718,7 +793,7 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
                 await safe_answer(q,"Озвучиваю пример…" if is_example else "Озвучиваю…")
                 preview_speed=None if abs(req_speed-1.0)<0.001 else req_speed
                 markup=_audio_controls_markup(token,items,idx,preview_speed,is_example=is_example)
-                res=await send_tts_audio(
+                await send_tts_audio(
                     q.message,
                     target_text,
                     reply_markup=markup,
@@ -726,9 +801,6 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
                     speed=req_speed,
                     audio_url=audio_url,
                 )
-                if res is not None and res.speed!=preview_speed:
-                    # Rare case: Deepgram fell back from requested speed; no harm, keep message clean.
-                    pass
                 return
             if is_safe_audio_url(audio_url):
                 await safe_answer(q)
@@ -740,6 +812,32 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
                 )
             else:
                 await safe_answer(q,"Аудио для этой карточки недоступно.")
+            return
+        if data=="praccancel":
+            db.clear_practice_target(uid)
+            await safe_answer(q,"Тренировка отменена.")
+            with suppress(TelegramAPIError):
+                await q.message.edit_text("Тренировка произношения завершена.")
+            return
+        if data.startswith("prac:"):
+            parts=data.split(":")
+            token=parts[1] if len(parts)>=2 else ""
+            action=db.get_card_action(token) if token else None
+            if not action or action["user_id"]!=uid:
+                await safe_answer(q,"Кнопка устарела. Запросите карточку ещё раз.")
+                return
+            items=_parse_tts_items(action)
+            if not items:
+                await safe_answer(q,"Нет английской фразы для практики.")
+                return
+            idx=int(parts[2]) if len(parts)>=3 and parts[2].isdigit() else 0
+            idx=min(idx,len(items)-1)
+            is_example=len(parts)>=4 and parts[3]=="e"
+            target_text=items[idx]["ex"] if (is_example and items[idx].get("ex")) else items[idx]["w"]
+            await safe_answer(q,"Готово — запишите голос!")
+            # Reuse card token only for item 0 word so the reference button matches exact target.
+            reuse_token=token if (idx==0 and not is_example) else ""
+            await start_practice(q.message,uid,target_text,source_token=reuse_token)
             return
         if data.startswith("tat:"):
             token=data.split(":",1)[1]
@@ -857,6 +955,102 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
         u=db.user(uid)
         with suppress(TelegramAPIError):
             await q.message.edit_text(settings_text(u),reply_markup=keyboard(u))
+    @dp.message(F.voice)
+    async def handle_voice(m:Message):
+        if m.chat.type!="private":
+            return
+        uid=m.from_user.id
+        if not access(uid):
+            await m.answer("Доступ закрыт. Отправьте /start.")
+            return
+        if not tts or not tts.enabled():
+            await m.answer("Оценка произношения требует настроенный Deepgram (/dgkey).")
+            return
+        voice=m.voice
+        if not voice or (voice.duration or 0)<1:
+            await m.answer("Запись слишком короткая — запишите минимум 1 секунду.")
+            return
+        if (voice.duration or 0)>20:
+            await m.answer("Запись слишком длинная — максимум 20 секунд.")
+            return
+        if voice.file_size and voice.file_size>2_000_000:
+            await m.answer("Аудиофайл слишком большой (лимит 2 МБ).")
+            return
+        await safe_react(m,"👀")
+        buf=io.BytesIO()
+        try:
+            await m.bot.download(voice,destination=buf)
+            audio_bytes=buf.getvalue()
+        except TelegramAPIError:
+            await m.answer("Не удалось скачать голосовое сообщение. Попробуйте ещё раз.")
+            return
+        try:
+            stt=await tts.transcribe(
+                audio_bytes,
+                content_type=voice.mime_type or "audio/ogg",
+                duration_s=float(voice.duration or 0),
+            )
+        except TTSError as exc:
+            await m.answer(str(exc))
+            return
+
+        session=db.get_practice_target(uid)
+        if session:
+            target_text=session["target_text"]
+            ipa=session.get("ipa") or ""
+            source_token=session.get("source_token") or ""
+            report=score_pronunciation(
+                target_text,
+                stt["words"],
+                transcript=stt["transcript"],
+                overall_conf=stt["confidence"],
+                duration_s=stt["duration"],
+            )
+            db.record_pronunciation(uid,target_text,report["transcript"],report["score"])
+            db.record_activity(uid,user_today(db.user(uid)))
+            if not source_token:
+                source_token=secrets.token_hex(4)
+                db.save_card_action(
+                    source_token,uid,target_text[:80],"practice",target_text[:80],"","",target_text[:240],
+                    tts_items_json=json.dumps([{"w":target_text,"ex":""}],ensure_ascii=False),
+                )
+            # Keep session alive for quick retries until user cancels or starts another word.
+            db.set_practice_target(uid,target_text,ipa=ipa,source_token=source_token,ttl=600)
+            markup=InlineKeyboardMarkup(inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="🔊 Эталон 0.8×",callback_data=f"audw:{source_token}:0:slow",style="primary"),
+                    InlineKeyboardButton(text="Готово",callback_data="praccancel"),
+                ]
+            ])
+            await m.answer(_format_pronunciation_report(target_text,report,ipa=ipa),parse_mode="HTML",reply_markup=markup)
+            await safe_react(m,"🔥" if report["score"]>=90 else "👍")
+            return
+
+        # Free-form voice check when no practice target is active.
+        heard=stt["transcript"]
+        if not heard:
+            await m.answer("Речь не распознана. Попробуйте записать ближе к микрофону или задайте цель через /practice <слово>.")
+            return
+        conf_pct=round(stt["confidence"]*100)
+        cleaned=clean_tts_text(heard)
+        markup=None
+        if cleaned:
+            tok=secrets.token_hex(4)
+            db.save_card_action(
+                tok,uid,cleaned[:80],"voice",cleaned[:80],"","",cleaned[:240],
+                tts_items_json=json.dumps([{"w":cleaned,"ex":""}],ensure_ascii=False),
+            )
+            markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🔊 Как звучит эталон",callback_data=f"audw:{tok}:0:slow",style="primary"),
+                InlineKeyboardButton(text="🎤 Повторить",callback_data=f"prac:{tok}:0:w"),
+            ]])
+        await m.answer(
+            f"<b>Распознано</b> ({conf_pct}% уверенности)\n\n"
+            f"<i>{escape(short(heard,250))}</i>\n\n"
+            "Чтобы получить оценку 0–100 по эталону, нажмите 🎤 Произнести под аудио карточки или отправьте <code>/practice phrase</code>.",
+            parse_mode="HTML",
+            reply_markup=markup,
+        )
     @dp.message(F.text)
     async def text(m:Message):
         if m.chat.type!="private":
@@ -866,7 +1060,7 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
         cmd,_,arg=value.partition(" ")
         cmd=cmd.split("@")[0].lower()
         arg=arg.strip()
-        if cmd in ("/admin","/allow","/revoke","/users","/requests","/stats","/user","/pause","/resume","/history","/health","/feedback","/dgkey"):
+        if cmd in ("/admin","/allow","/revoke","/users","/requests","/stats","/user","/pause","/resume","/history","/health","/feedback","/dgkey","/mwkey"):
             if uid not in config.admins:
                 await m.answer("Команда доступна только администратору.")
                 return
@@ -958,6 +1152,42 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
                     await m.answer(f"Темп Deepgram обновлён: {label}")
                 else:
                     await m.answer("Формат: /dgkey 1 КЛЮЧ | /dgkey budget all 200 | /dgkey del 1 | /dgkey model ИМЯ | /dgkey speed 0.80 | /dgkey clear")
+            elif cmd=="/mwkey":
+                if not mw:
+                    await m.answer("Модуль Merriam-Webster сейчас недоступен.")
+                    return
+                parts=arg.split()
+                if not parts:
+                    info=mw.summary()
+                    await m.answer(
+                        "Управление Merriam-Webster (только в личке админа):\n"
+                        "/mwkey dict КЛЮЧ — Collegiate Dictionary API\n"
+                        "/mwkey thes КЛЮЧ — Collegiate Thesaurus API\n"
+                        "/mwkey clear — очистить локальные ключи и вернуться к .env\n"
+                        f"Статус: dict={'вкл' if info['dict_enabled'] else 'выкл'} · thes={'вкл' if info['thes_enabled'] else 'выкл'} · источник={info['source']}"
+                    )
+                    return
+                sub=parts[0].lower()
+                if sub in ("dict","thes") and len(parts)==2:
+                    deleted=False
+                    try:
+                        await m.delete()
+                        deleted=True
+                    except TelegramAPIError:
+                        deleted=False
+                    try:
+                        mw.set_runtime_key(sub,parts[1])
+                    except ValueError as exc:
+                        await m.answer(str(exc))
+                        return
+                    del_note="" if deleted else "\nУдалите сообщение с ключом из чата вручную."
+                    label="Collegiate Dictionary" if sub=="dict" else "Collegiate Thesaurus"
+                    await m.answer(f"Ключ Merriam-Webster ({label}) сохранён и активирован.{del_note}")
+                elif sub=="clear" and len(parts)==1:
+                    mw.clear_runtime()
+                    await m.answer("Локальные ключи Merriam-Webster очищены.")
+                else:
+                    await m.answer("Формат: /mwkey dict КЛЮЧ | /mwkey thes КЛЮЧ | /mwkey clear")
             elif cmd=="/feedback":
                 parts=arg.split()
                 if len(parts)==2 and parts[0]=="resolve" and parts[1].isdigit():
@@ -1051,6 +1281,48 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
                     preview_speed=None if abs(req_speed-1.0)<0.001 else req_speed
                     markup=_audio_controls_markup(token,items,0,preview_speed,is_example=False)
                     await send_tts_audio(m,cleaned,reply_markup=markup,speed=req_speed)
+        elif cmd=="/practice":
+            if not arg:
+                await m.answer(
+                    "Пример: <code>/practice key</code> или <code>/practice Could you repeat that slowly?</code>",
+                    parse_mode="HTML",
+                )
+            else:
+                await start_practice(m,uid,arg)
+        elif cmd=="/define":
+            if not arg:
+                await m.answer("Пример: <code>/define achieve</code>",parse_mode="HTML")
+            elif not re.fullmatch(r"[A-Za-z][A-Za-z' -]{0,48}",arg):
+                await m.answer("Укажите английское слово до 48 символов.")
+            else:
+                mw_data=await mw.lookup(arg) if (mw and mw.enabled()) else {}
+                dict_data=await lexicon.dictionary(arg) if lexicon else {}
+                if not mw_data.get("defs") and not mw_data.get("synonyms") and not dict_data.get("ipa") and not dict_data.get("synonyms"):
+                    hint=" (ключи Merriam-Webster не заданы — /mwkey)" if not (mw and mw.enabled()) else ""
+                    await m.answer(f"Не удалось найти словарную статью для «{escape(arg)}»{escape(hint)}.",parse_mode="HTML")
+                else:
+                    lines=[f"<b>{escape(arg)}</b>"]
+                    meta_bits=[]
+                    if mw_data.get("pos"):
+                        meta_bits.append(mw_data["pos"])
+                    if dict_data.get("ipa"):
+                        meta_bits.append(dict_data["ipa"])
+                    elif mw_data.get("pron"):
+                        meta_bits.append(mw_data["pron"])
+                    if meta_bits:
+                        lines.append(f"<i>{escape(' · '.join(meta_bits))}</i>")
+                    if mw_data.get("defs"):
+                        lines.append("<b>Определения</b>\n"+"\n".join(f"• {escape(d)}" for d in mw_data["defs"][:3]))
+                    syns=mw_data.get("synonyms") or dict_data.get("synonyms") or []
+                    ants=mw_data.get("antonyms") or dict_data.get("antonyms") or []
+                    if syns:
+                        lines.append("<b>Синонимы:</b> "+escape(", ".join(syns[:12])))
+                    if ants:
+                        lines.append("<b>Антонимы:</b> "+escape(", ".join(ants[:8])))
+                    srcs=mw_data.get("sources") or dict_data.get("sources") or []
+                    if srcs:
+                        lines.append("<i>Источник: "+escape(", ".join(srcs))+"</i>")
+                    await m.answer("\n\n".join(lines),parse_mode="HTML")
         elif cmd=="/vocab":
             content,markup=vocab_view(uid,0)
             await m.answer(content,parse_mode="HTML",reply_markup=markup)
@@ -1129,13 +1401,17 @@ async def main():
         raise ValueError("Заполните GEMINI_MODEL в .env.")
     instance=InstanceLock(config.db+".lock")
     db=DB(config.db,config.admins)
-    lexicon=Lexicon(db)
+    mw_store_path=None if config.db==":memory:" else Path(config.db).resolve().parent/"mw_keys.json"
+    mw=MerriamWebster(config,db,store_path=mw_store_path)
+    lexicon=Lexicon(db,mw=mw)
     store_path=None if config.db==":memory:" else Path(config.db).resolve().parent/"deepgram_keys.json"
     tts=DeepgramTTS(config,db,store_path=store_path)
     bot=Bot(config.token)
     commands=[
         BotCommand(command="start",description="Начать и выбрать уровни"),
         BotCommand(command="say",description="Озвучить слово или предложение"),
+        BotCommand(command="practice",description="Тренировка произношения (0–100)"),
+        BotCommand(command="define",description="Словарь и тезаурус"),
         BotCommand(command="vocab",description="Мой словарь"),
         BotCommand(command="progress",description="Прогресс, достижения и тренировки"),
         BotCommand(command="check",description="Проверить английское предложение"),
@@ -1161,6 +1437,7 @@ async def main():
                 await register_telegram(bot.set_my_commands,commands+[
                 BotCommand(command="admin",description="Админ-панель"),
                 BotCommand(command="dgkey",description="Ключи и голос Deepgram"),
+                BotCommand(command="mwkey",description="Ключи Merriam-Webster"),
                 BotCommand(command="requests",description="Заявки на доступ"),
                 BotCommand(command="users",description="Список пользователей"),
                 BotCommand(command="stats",description="Статистика"),
@@ -1177,6 +1454,7 @@ async def main():
         await bot.session.close()
         await model.client.aclose()
         await lexicon.aclose()
+        await mw.aclose()
         await tts.aclose()
         db.conn.close()
         instance.close()
@@ -1185,7 +1463,7 @@ async def main():
     backup_task=None
     backup_dir=os.environ.get("BACKUP_DIR")
     try:
-        dp=build_dispatcher(db,model,config,lexicon=lexicon,tts=tts)
+        dp=build_dispatcher(db,model,config,lexicon=lexicon,tts=tts,mw=mw)
         task=asyncio.create_task(run_scheduler(bot,db,model,lexicon=lexicon,tts=tts))
         backup_task=asyncio.create_task(run_backups(db.conn,backup_dir)) if backup_dir else None
         await dp.start_polling(bot,handle_as_tasks=True,tasks_shutdown_timeout=15)
@@ -1203,6 +1481,7 @@ async def main():
         await bot.session.close()
         await model.client.aclose()
         await lexicon.aclose()
+        await mw.aclose()
         await tts.aclose()
         db.conn.close()
         instance.close()

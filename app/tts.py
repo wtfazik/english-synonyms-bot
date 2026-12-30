@@ -62,6 +62,11 @@ def estimate_usd(model: str, chars: int) -> float:
     return (max(0, chars) / 1000.0) * rate
 
 
+def estimate_stt_usd(duration_s: float) -> float:
+    # Deepgram Nova-3 pre-recorded PAYG rate ($0.0043/min).
+    return (max(1.0, float(duration_s or 0.0)) / 60.0) * 0.0043
+
+
 def clean_tts_text(text: str) -> str:
     cleaned = _MARKUP_RE.sub("", text or "")
     cleaned = " ".join(cleaned.split()).strip()
@@ -347,7 +352,18 @@ class DeepgramTTS:
         # All keys are cooling down: retry the one expiring soonest.
         return sorted(cycle, key=lambda idx: self.key_until.get(idx, 0.0))[:1]
 
-    def _record_usage(self, slot: int, *, requests=0, chars=0, cache_hits=0, errors=0, est_usd=0.0) -> None:
+    def _record_usage(
+        self,
+        slot: int,
+        *,
+        requests=0,
+        chars=0,
+        cache_hits=0,
+        errors=0,
+        est_usd=0.0,
+        stt_requests=0,
+        stt_seconds=0.0,
+    ) -> None:
         if not self.db:
             return
         try:
@@ -358,6 +374,8 @@ class DeepgramTTS:
                 cache_hits=cache_hits,
                 errors=errors,
                 est_usd=est_usd,
+                stt_requests=stt_requests,
+                stt_seconds=stt_seconds,
             )
         except Exception:
             pass
@@ -482,6 +500,96 @@ class DeepgramTTS:
                 self.db.set_audio_file_id(cache_key, file_id)
             except Exception:
                 pass
+
+    async def transcribe(self, audio_bytes: bytes, *, content_type: str = "audio/ogg", duration_s: float = 0.0) -> dict[str, Any]:
+        """Transcribe short English voice audio via Deepgram Nova-3 with key failover.
+
+        Never sends keyterm/keyword bias so pronunciation errors are not masked.
+        """
+        if not self.keys:
+            raise TTSError("Deepgram не настроен.")
+        if not audio_bytes or len(audio_bytes) > MAX_AUDIO_BYTES:
+            raise TTSError("Пустой или слишком большой аудиофайл (лимит 2 МБ).")
+        safe_ctype = (content_type or "audio/ogg").split(";", 1)[0].strip().lower()
+        if not safe_ctype.startswith("audio/") and safe_ctype != "application/octet-stream":
+            safe_ctype = "audio/ogg"
+
+        indices = self._ordered_indices()
+        last_reason = "ошибка сети"
+        for attempt_pos, idx in enumerate(indices):
+            key = self.keys[idx]
+            slot = idx + 1
+            try:
+                response = await self.client.post(
+                    "listen",
+                    params={"model": "nova-3", "language": "en", "punctuate": "true"},
+                    headers={"Authorization": f"Token {key}", "Content-Type": safe_ctype},
+                    content=audio_bytes,
+                    timeout=20.0,
+                )
+            except httpx.HTTPError as exc:
+                self.key_until[idx] = time.monotonic() + 20.0
+                self._record_usage(slot, errors=1)
+                last_reason = f"сетевая ошибка ({type(exc).__name__})"
+                self.stats["last_error"] = f"STT слот #{slot}: {last_reason}"
+                if attempt_pos + 1 < len(indices):
+                    self.stats["failovers"] += 1
+                continue
+
+            status = response.status_code
+            if status == 200:
+                try:
+                    body = response.json()
+                    alt = body["results"]["channels"][0]["alternatives"][0]
+                    transcript = str(alt.get("transcript") or "").strip()
+                    confidence = float(alt.get("confidence") or 0.0)
+                    words = list(alt.get("words") or [])
+                    used_dur = float((body.get("metadata") or {}).get("duration") or duration_s or 1.0)
+                except (ValueError, KeyError, IndexError, TypeError):
+                    self._record_usage(slot, errors=1)
+                    self.stats["last_error"] = f"STT слот #{slot}: неверный JSON"
+                    raise TTSError("Deepgram вернул неожиданный ответ. Попробуйте ещё раз.") from None
+                self.active_key = idx
+                self.key_until.pop(idx, None)
+                self._record_usage(
+                    slot,
+                    est_usd=estimate_stt_usd(used_dur),
+                    stt_requests=1,
+                    stt_seconds=max(0.0, used_dur),
+                )
+                return {
+                    "transcript": transcript,
+                    "confidence": max(0.0, min(1.0, confidence)),
+                    "words": words,
+                    "duration": max(0.0, used_dur),
+                    "slot": slot,
+                }
+
+            if status == 402:
+                self.key_until[idx] = time.monotonic() + 86400.0
+                last_reason = "недостаточно баланса (HTTP 402)"
+            elif status == 429:
+                wait_s = _parse_retry_after(response.headers.get("retry-after"))
+                self.key_until[idx] = time.monotonic() + wait_s
+                last_reason = "лимит запросов (HTTP 429)"
+            elif status in (401, 403):
+                self.key_until[idx] = time.monotonic() + 3600.0
+                last_reason = f"ключ отклонён (HTTP {status})"
+            elif status >= 500:
+                self.key_until[idx] = time.monotonic() + 20.0
+                last_reason = f"сервер недоступен (HTTP {status})"
+            else:
+                self._record_usage(slot, errors=1)
+                self.stats["last_error"] = f"STT слот #{slot}: HTTP {status}"
+                raise TTSError(f"Не удалось распознать речь (HTTP {status}).")
+
+            self._record_usage(slot, errors=1)
+            self.stats["last_error"] = f"STT слот #{slot}: {last_reason}"
+            if attempt_pos + 1 < len(indices):
+                self.stats["failovers"] += 1
+
+        log.warning("Deepgram STT failed across %d key slot(s): %s", len(indices), last_reason)
+        raise TTSError(f"Распознавание речи временно недоступно ({last_reason}).")
 
     async def _fetch_slot_balance(self, slot: int, key: str) -> dict[str, Any]:
         headers = {"Authorization": f"Token {key}"}
@@ -646,6 +754,8 @@ class DeepgramTTS:
             "cache_bytes": cache_bytes,
             "requests": sum(int(r.get("requests") or 0) for r in usage_rows),
             "chars": sum(int(r.get("chars") or 0) for r in usage_rows),
+            "stt_requests": sum(int(r.get("stt_requests") or 0) for r in usage_rows),
+            "stt_seconds": round(sum(float(r.get("stt_seconds") or 0.0) for r in usage_rows), 1),
             "cache_hits": sum(int(r.get("cache_hits") or 0) for r in usage_rows),
             "errors": sum(int(r.get("errors") or 0) for r in usage_rows),
             "est_usd": round(sum(float(r.get("est_usd") or 0.0) for r in usage_rows), 6),

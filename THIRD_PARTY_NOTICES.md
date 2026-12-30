@@ -44,10 +44,14 @@ The bot also bundles open-source lexical datasets and calls external APIs under 
   - Requires user-supplied API key(s) and explicit `ALLOW_EXTERNAL_AI=true`; governed by Google AI Studio / Gemini API terms.
   - Usage: Structured Russian/English vocabulary card generation and daily word selection in [`app/llm.py`](app/llm.py).
 
-- **Deepgram TTS & Manage API** (`https://api.deepgram.com/v1/`)
-  - Optional; requires user-supplied API key(s) (`DEEPGRAM_API_KEY_1..6`) and is governed by Deepgram terms of service.
-  - Usage: English pronunciation synthesis (Aura-2, MP3 cached locally in SQLite) and optional balance checks for administrators in [`app/tts.py`](app/tts.py).
+- **Deepgram TTS, STT & Manage API** (`https://api.deepgram.com/v1/`)
+  - Optional; requires user-supplied API key(s) (`DEEPGRAM_API_KEY_1..6` or `/dgkey`) and is governed by Deepgram terms of service.
+  - Usage: English pronunciation synthesis (Aura-2, MP3 cached locally in SQLite), Nova-3 speech-to-text pronunciation checks (voice bytes processed in memory, never saved to disk), and optional balance checks for administrators in [`app/tts.py`](app/tts.py).
+
+- **Merriam-Webster Collegiate® Dictionary & Thesaurus API v3** (`https://www.dictionaryapi.com/api/v3/references/`)
+  - Optional; requires free non-commercial API key(s) (`MERRIAM_WEBSTER_DICT_KEY` / `MERRIAM_WEBSTER_THES_KEY` or `/mwkey`), up to 1,000 queries/day per key; cached locally in SQLite.
+  - Usage: Verified definitions, synonyms/antonyms cross-checks, and `/define` lookups in [`app/mw.py`](app/mw.py).
 
 ## Privacy Note
 
-Telegram user IDs, bot tokens, and API keys are never sent to the lexical APIs listed above — only queried English words, short example sentences, `/check` text, or English words sent for TTS synthesis when Deepgram is enabled.
+Telegram user IDs, bot tokens, and API keys are never sent to the lexical APIs listed above — only queried English words, short example sentences, `/check` text, English words sent for TTS synthesis, or short `/practice` voice messages when Deepgram is enabled. Voice recordings are processed strictly in memory and never persisted to disk.

@@ -124,6 +124,7 @@ def _collect_metrics(db, uid, today_iso):
     today_done = db.today_cards(uid, today_iso)
     goal = max(1, min(5, int(u.get("word_count") or 3)))
     answered, correct = db.quiz_stats(uid)
+    pron_count, pron_avg, pron_best = db.pronunciation_stats(uid) if hasattr(db, "pronunciation_stats") else (0, 0.0, 0)
     xp = compute_xp(studied=studied, saved=saved, answered=answered, correct=correct)
     title, floor, next_xp, next_title = rank_info(xp)
     return {
@@ -136,6 +137,9 @@ def _collect_metrics(db, uid, today_iso):
         "goal": goal,
         "answered": answered,
         "correct": correct,
+        "pron_count": pron_count,
+        "pron_avg": pron_avg,
+        "pron_best": pron_best,
         "xp": xp,
         "title": title,
         "floor": floor,
@@ -171,6 +175,18 @@ def progress_home_view(db, uid, today_iso):
         for name, _, done, cur, target in badges
     ]
     bars_block = f"Сегодня  {daily_bar}  {m['today_done']}/{m['goal']}\n{xp_line}"
+    table_rows = [
+        [_cell("Показатель", header=True), _cell("Значение", align="right", header=True)],
+        [_cell("Серия"), _cell(f"{m['streak']} дн. (макс. {m['best']})", align="right")],
+        [_cell("Изучено"), _cell(f"{m['studied']} сл.", align="right")],
+        [_cell("Словарь"), _cell(f"{m['saved']} сл.", align="right")],
+        [_cell("Квизы"), _cell(quiz_val, align="right")],
+    ]
+    pron_fb = ""
+    if m["pron_count"] > 0:
+        pron_label = f"{round(m['pron_avg'])}/100 ({m['pron_count']} попыток)"
+        table_rows.append([_cell("Речь (ср.)"), _cell(pron_label, align="right")])
+        pron_fb = f"\nРечь     : {pron_label} (макс. {m['pron_best']})"
 
     rich = InputRichMessage(
         blocks=[
@@ -178,13 +194,7 @@ def progress_home_view(db, uid, today_iso):
             InputRichBlockParagraph(text=rank_meta),
             InputRichBlockPreformatted(text=bars_block, language="text"),
             InputRichBlockTable(
-                cells=[
-                    [_cell("Показатель", header=True), _cell("Значение", align="right", header=True)],
-                    [_cell("Серия"), _cell(f"{m['streak']} дн. (макс. {m['best']})", align="right")],
-                    [_cell("Изучено"), _cell(f"{m['studied']} сл.", align="right")],
-                    [_cell("Словарь"), _cell(f"{m['saved']} сл.", align="right")],
-                    [_cell("Квизы"), _cell(quiz_val, align="right")],
-                ],
+                cells=table_rows,
                 is_bordered=True,
                 is_striped=True,
                 is_compact=True,
@@ -203,7 +213,7 @@ def progress_home_view(db, uid, today_iso):
         f"<pre>{escape(bars_block)}\n\n"
         f"Серия    : {m['streak']} дн. (макс. {m['best']})\n"
         f"Изучено  : {m['studied']} · словарь {m['saved']}\n"
-        f"Квизы    : {escape(quiz_val)}\n\n"
+        f"Квизы    : {escape(quiz_val)}{escape(pron_fb)}\n\n"
         f"{escape(week_text)}</pre>"
         f"\nДостижения: {unlocked}/{len(badges)}"
     )

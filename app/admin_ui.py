@@ -183,6 +183,7 @@ def admin_stats_view(db, model, config, lexicon=None, tts=None):
                             f"FreeDict / DictDev кэш : {lex_stats.get('dict_hits', 0)}\n"
                             f"Datamuse кэш           : {lex_stats.get('datamuse_hits', 0)}\n"
                             f"Tatoeba кэш            : {lex_stats.get('tatoeba_hits', 0)}\n"
+                            f"Merriam-Webster        : {lex_stats.get('mw_hits', 0)} совп. (см. /mwkey)\n"
                             f"LanguageTool           : {lex_stats.get('lt_checks', 0)} проверок · {lex_stats.get('lt_issues', 0)} замечаний\n"
                             f"Флаги антонимов        : {lex_stats.get('antonym_flags', 0)}\n"
                             f"Сетевые пропуски       : {lex_stats.get('errors', 0)}"
@@ -450,19 +451,20 @@ def admin_deepgram_view(tts, balances=None):
         ("Голос · темп", f"{_short_voice_name(info['model'])} · {pace_label}"),
         ("Ключи · источник", f"{info['keys_ready']}/{info['keys_total']} готовы · {source}"),
         ("Баланс", balance_summary),
-        ("Лок. расход", f"${info['est_usd']:.4f} · {info['chars']} зн · {info['requests']} запр."),
+        ("Расход TTS+STT", f"${info['est_usd']:.4f} · {info['chars']} зн · {info['requests']} запр."),
+        ("STT (Nova-3)", f"{info.get('stt_requests', 0)} голос. · {info.get('stt_seconds', 0.0):.0f} сек"),
         ("Кэш аудио", f"{info['cache_count']} шт · {cache_kb:.1f} КБ · {info['cache_hits']} хитов"),
     ]
 
     table_rows = []
     bar_lines = []
     fb_lines = [
-        "<b>Deepgram TTS</b>\n",
+        "<b>Deepgram TTS/STT</b>\n",
         "<pre>",
         f"Голос   : {escape(info['model'])} · {pace_label}",
         f"Ключи   : {info['keys_ready']}/{info['keys_total']} готовы · {escape(source)}",
         f"Баланс  : {escape(balance_summary)}",
-        f"Расход  : ${info['est_usd']:.4f} ({info['chars']} зн · {info['requests']} запр.)",
+        f"Расход  : ${info['est_usd']:.4f} ({info['chars']} зн · {info['requests']} TTS · {info.get('stt_requests', 0)} STT)",
         f"Кэш     : {info['cache_count']} шт · {cache_kb:.1f} КБ · {info['cache_hits']} хитов",
         "",
         "Слот  Статус      Баланс              Расход",

@@ -109,8 +109,9 @@ def _parse_dictdev(payload):
 
 
 class Lexicon:
-    def __init__(self, db, client=None):
+    def __init__(self, db, client=None, mw=None):
         self.db = db
+        self.mw = mw
         self._owns_client = client is None
         self.client = client or httpx.AsyncClient(timeout=4.0, follow_redirects=False)
         self._lt_times: deque[float] = deque()
@@ -121,6 +122,7 @@ class Lexicon:
             "lt_checks": 0,
             "lt_issues": 0,
             "antonym_flags": 0,
+            "mw_hits": 0,
             "errors": 0,
         }
 
@@ -404,17 +406,26 @@ class Lexicon:
         ref_word = main.source.strip() if SINGLE_EN_WORD_RE.fullmatch(main.source.strip()) else top_word
 
         tasks = [self.dictionary(top_word), self.datamuse(ref_word)]
+        mw_idx = None
+        if self.mw and self.mw.enabled():
+            mw_idx = len(tasks)
+            tasks.append(self.mw.lookup(ref_word))
+        lt_idx = None
         if check_examples:
             sample_text = " ".join(w.example.en for w in visible[:2] if w.example.en)
+            lt_idx = len(tasks)
             tasks.append(self.check_text(sample_text))
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         dict_info = results[0] if isinstance(results[0], dict) else {}
         dm_info = results[1] if isinstance(results[1], dict) else {}
-        lt_issues = results[2] if check_examples and isinstance(results[2], list) else []
+        mw_info = results[mw_idx] if (mw_idx is not None and isinstance(results[mw_idx], dict)) else {}
+        lt_issues = results[lt_idx] if (lt_idx is not None and isinstance(results[lt_idx], list)) else []
+        if mw_info.get("synonyms") or mw_info.get("antonyms"):
+            self.stats["mw_hits"] += 1
 
-        known_syns = set(dict_info.get("synonyms") or ()) | set(dm_info.get("synonyms") or ())
-        known_ants = set(dict_info.get("antonyms") or ()) | set(dm_info.get("antonyms") or ())
+        known_syns = set(dict_info.get("synonyms") or ()) | set(dm_info.get("synonyms") or ()) | set(mw_info.get("synonyms") or ())
+        known_ants = set(dict_info.get("antonyms") or ()) | set(dm_info.get("antonyms") or ()) | set(mw_info.get("antonyms") or ())
         # Only warn when a word is listed as an antonym and not also as a synonym (reduces polysemy noise).
         strict_ants = known_ants - known_syns
         notes = []
