@@ -7,8 +7,12 @@ ANTIGRAVITY_2_0_HANDOFF.md
 __pycache__/
 *.pyc
 data/
+backups/
 *.db*
 *.sqlite*
+*.heartbeat
 *.log
+*.tmp
 evaluation-results/
 .ruff_cache/
+.pytest_cache/

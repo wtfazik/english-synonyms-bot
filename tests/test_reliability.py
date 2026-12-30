@@ -38,6 +38,26 @@ class ReliabilityTests(unittest.TestCase):
                 check(Path(directory)/"bot.sqlite3",Path(directory)/"empty")
             db.conn.close()
 
+    def test_health_heartbeat_validation(self):
+        import os
+        import time
+        with tempfile.TemporaryDirectory() as directory:
+            live=Path(directory)/"bot.sqlite3"
+            hb=Path(directory)/"bot.sqlite3.heartbeat"
+            db=DB(str(live),[42])
+            try:
+                # Missing heartbeat fails when explicitly required.
+                with self.assertRaises(ValueError):
+                    check(live,heartbeat_path=hb)
+                hb.write_text("ok",encoding="utf-8")
+                check(live,heartbeat_path=hb)
+                stale=time.time()-600
+                os.utime(hb,(stale,stale))
+                with self.assertRaises(ValueError):
+                    check(live,heartbeat_path=hb,max_heartbeat_age=180)
+            finally:
+                db.conn.close()
+
 
 if __name__=="__main__":
     unittest.main()

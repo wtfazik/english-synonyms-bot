@@ -210,7 +210,7 @@ def score_pronunciation(
 
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
-            for ti, si in zip(range(i1, i2), range(j1, j2)):
+            for ti, si in zip(range(i1, i2), range(j1, j2), strict=True):
                 t_tok = target_tokens[ti]
                 s_item = spoken_items[si]
                 conf = s_item["confidence"]

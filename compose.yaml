@@ -6,7 +6,7 @@ services:
     restart: unless-stopped
     volumes:
       - bot-data:/app/data
-      - /data/english-synonyms/backups:/app/backups
+      - ${BACKUP_HOST_DIR:-/data/english-synonyms/backups}:/app/backups
     environment:
       BACKUP_DIR: /app/backups
     logging:

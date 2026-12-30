@@ -294,7 +294,7 @@ class MerriamWebster:
 
         if tasks:
             fetched = await asyncio.gather(*tasks, return_exceptions=True)
-            for (kind, cache_key), outcome in zip(kinds, fetched):
+            for (kind, cache_key), outcome in zip(kinds, fetched, strict=True):
                 if not isinstance(outcome, tuple):
                     continue
                 ok, payload = outcome
@@ -354,7 +354,7 @@ class MerriamWebster:
             out["thes"] = "не задан"
         if tasks:
             results = await asyncio.gather(*tasks, return_exceptions=True)
-            for kind, res in zip(kinds, results):
+            for kind, res in zip(kinds, results, strict=True):
                 if isinstance(res, tuple):
                     _, msg = res
                     out[kind] = msg

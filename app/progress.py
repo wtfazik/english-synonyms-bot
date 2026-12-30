@@ -56,7 +56,7 @@ def best_streak(days):
         return 0
     best = 1
     run = 1
-    for prev, curr in zip(parsed, parsed[1:]):
+    for prev, curr in zip(parsed, parsed[1:], strict=False):
         if curr - prev == timedelta(days=1):
             run += 1
             best = max(best, run)

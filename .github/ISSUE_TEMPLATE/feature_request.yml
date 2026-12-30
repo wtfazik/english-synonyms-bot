@@ -1,0 +1,24 @@
+name: Feature Request
+description: Propose an improvement, dataset, or new capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What learner or admin workflow would this improve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Keep external APIs optional, free/keyless where possible, and compatible with SQLite WAL.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or trade-offs
+      description: Mention any license, quota, privacy, or accuracy caveats.

@@ -1383,7 +1383,7 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                         tasks.append(lexicon.datamuse(arg))
                 fetched=await asyncio.gather(*tasks,return_exceptions=True) if tasks else []
                 data_map={}
-                for label,res in zip(labels,fetched):
+                for label,res in zip(labels,fetched,strict=True):
                     data_map[label]=res if isinstance(res,dict) else {}
                 mw_data=data_map.get("mw",{})
                 dict_data=data_map.get("dict",{})
@@ -1585,23 +1585,29 @@ async def main():
         raise
     task=None
     backup_task=None
+    hb_task=None
     backup_dir=os.environ.get("BACKUP_DIR")
+    hb_path=None if config.db==":memory:" else Path(config.db+".heartbeat")
+    async def _run_heartbeat(path:Path):
+        while True:
+            with suppress(OSError):
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_text(str(int(time.time())),encoding="utf-8")
+            await asyncio.sleep(30)
     try:
         dp=build_dispatcher(db,model,config,lexicon=lexicon,tts=tts,mw=mw)
         task=asyncio.create_task(run_scheduler(bot,db,model,lexicon=lexicon,tts=tts))
         backup_task=asyncio.create_task(run_backups(db.conn,backup_dir)) if backup_dir else None
+        hb_task=asyncio.create_task(_run_heartbeat(hb_path)) if hb_path else None
         await dp.start_polling(bot,handle_as_tasks=True,tasks_shutdown_timeout=15)
     finally:
-        if task:
-            task.cancel()
-        if backup_task:
-            backup_task.cancel()
-        if task:
-            with suppress(asyncio.CancelledError):
-                await task
-        if backup_task:
-            with suppress(asyncio.CancelledError):
-                await backup_task
+        for bg in (task,backup_task,hb_task):
+            if bg:
+                bg.cancel()
+        for bg in (task,backup_task,hb_task):
+            if bg:
+                with suppress(asyncio.CancelledError):
+                    await bg
         await bot.session.close()
         await model.client.aclose()
         await lexicon.aclose()
