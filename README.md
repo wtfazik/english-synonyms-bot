@@ -1,125 +1,170 @@
-# English Synonyms Bot
+<p align="center">
+  <img src="./assets/hero.svg" width="100%" alt="english-synonyms-bot — Animated Portfolio Banner">
+</p>
 
-[![Tests](https://github.com/wtfazik/english-synonyms-bot/actions/workflows/tests.yml/badge.svg)](https://github.com/wtfazik/english-synonyms-bot/actions/workflows/tests.yml)
-![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)
-![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
+<p align="center">
+  <a href="https://github.com/wtfazik/english-synonyms-bot/actions/workflows/tests.yml"><img src="https://github.com/wtfazik/english-synonyms-bot/actions/workflows/tests.yml/badge.svg" alt="Tests CI"></a>
+  <img src="https://img.shields.io/badge/Python-3.12%2B-38bdf8?style=flat-square&amp;logo=python&amp;logoColor=white" alt="Python 3.12+">
+  <img src="https://img.shields.io/badge/aiogram-3.x-2dd4bf?style=flat-square" alt="aiogram 3.x">
+  <img src="https://img.shields.io/badge/Pydantic-v2-f59e0b?style=flat-square" alt="Pydantic v2">
+  <img src="https://img.shields.io/badge/SQLite-WAL-34d399?style=flat-square" alt="SQLite WAL">
+  <img src="https://img.shields.io/badge/Docker-non--root%20UID%2010001-60a5fa?style=flat-square&amp;logo=docker&amp;logoColor=white" alt="Docker non-root">
+  <img src="https://img.shields.io/badge/License-MIT-94a3b8?style=flat-square" alt="MIT License">
+</p>
 
-A production-hardened, invite-only Telegram bot for Russian speakers learning English synonyms with context, CEFR guidance, dictionary cross-checks, pronunciation practice, personal vocabulary tracking, and daily spaced delivery.
-
-Built with **Python 3.12**, **aiogram 3**, **Pydantic v2**, **httpx**, **SQLite (WAL)**, and **Docker Compose**.
-
-> Russian setup & model evaluation notes: [SETUP_RU.md](docs/SETUP_RU.md) · [EVALUATION_RU.md](docs/EVALUATION_RU.md) · [CHANGELOG.md](CHANGELOG.md)
-
----
-
-## Features
-
-- **Context-First Synonym Cards (`RU` & `EN` input):** Ranked English equivalents of the same part of speech, core sense, usage nuances, replacement warnings, examples, and typing draft animation (`SendMessageDraft`).
-- **Polysemy Handling:** Ambiguous words (e.g., `ключ`, `мир`, `hot`) display the main meaning first alongside concise secondary senses without interruptive follow-up prompts.
-- **CEFR Filtering & Offline Verification (`A1`–`C2`):** Bundled `CEFR-J v1.5` and `Octanove C1/C2 v1.0` profiles verify CEFR labels offline; cards, practice sentences, and quizzes adapt strictly to selected levels.
-- **Open-Source Lexical Enrichment (all optional, fail-soft, cached in SQLite):**
-  - **FreeDictionaryAPI.com** & **api.dictionaryapi.dev** — IPA transcriptions, relations, and direct-link audio fallback.
-  - **Datamuse API** — synonym/antonym cross-checks (flags possible antonym mistakes) and exact headword frequency tags (`sp=<word>&md=f&max=1`).
-  - **Tatoeba API v1** — lazy-loaded real-world EN–RU example pairs via the `Примеры` button.
-  - **LanguageTool Public API** — spelling checks on new examples and `/check` grammar checking with local `10 req/min` rate limit and honest status reporting.
-  - **Merriam-Webster Collegiate Dictionary & Thesaurus v3** *(optional keys)* — verified definitions, synonyms/antonyms, and `/define`.
-- **Pronunciation Synthesis & Practice (optional Deepgram keys):**
-  - **Aura-2 TTS** — `/say` and per-word/example audio controls (`0.80×` default pace, `1.00×` toggle), multi-key failover, and SQLite MP3/`file_id` caching.
-  - **Nova-3 STT** — `/practice <phrase>` or direct voice notes (`1–20s`, max `2 MB`, processed **strictly in memory**) scored `0–100` with word-by-word `✓`/`~`/`✗`, phonetic similarity hints, and WPM pace feedback. *Honest note: Nova-3 STT measures intelligibility and word/phonetic alignment, not phoneme-level acoustic scoring like dedicated forced aligners.*
-- **Retention & Study Tools:** In-card self-check mini-quizzes, `/vocab` personal dictionary, `/progress` hub (XP, ranks, streaks, weekly strip, blitz quiz, flashcards, badges, average speech score), and role-aware interactive `/help`.
-- **Admin Console (`/admin`):** Inline RichMessage/HTML dashboard covering Gemini diagnostics & per-`(key, model)` cooldowns, unified API health probe, request approvals, user management, feedback self-repair queue, Deepgram TTS/STT dashboard, Merriam-Webster probe, cache maintenance, `/dgkey`, `/mwkey`, and `/broadcast`.
+<p align="center">
+  <strong>Production-hardened Telegram bot for Russian speakers learning English synonyms with context, CEFR verification, voice pronunciation checks, and security-by-design architecture.</strong><br>
+  <sub>Built as a live, self-hosted portfolio project · Russian docs: <a href="docs/SETUP_RU.md">SETUP_RU.md</a> · <a href="docs/EVALUATION_RU.md">EVALUATION_RU.md</a> · <a href="CHANGELOG.md">CHANGELOG.md</a></sub>
+</p>
 
 ---
 
-## Commands
+## Interactive Preview
 
-| Command | Access | Description |
-|---|---|---|
-| `/start` | All | Request access (closed by default) or pick CEFR levels |
-| `/help` | Users | Role-aware interactive help center |
-| `/say <phrase>` | Users | Synthesize English pronunciation (`0.80×` / `1.00×`) |
-| `/practice <phrase>` | Users | Start voice pronunciation check (`0–100`) |
-| `/define <word>` | Users | Dictionary, IPA, frequency, synonyms & antonyms |
-| `/vocab` | Users | Personal saved vocabulary with pagination |
-| `/progress` | Users | XP, streak, badges, flashcards, blitz quiz & speech stats |
-| `/check <text>` | Users | English spelling/grammar check via LanguageTool |
-| `/settings`, `/levels`, `/level`, `/timezone`, `/time`, `/topics`, `/translation`, `/count`, `/daily`, `/id` | Users | Learning preferences and daily scheduler setup |
-| `/admin`, `/stats`, `/health`, `/requests`, `/users`, `/user`, `/history`, `/allow`, `/revoke`, `/pause`, `/resume`, `/feedback`, `/dgkey`, `/mwkey`, `/broadcast` | Admins | Management console, key stores, API probes & announcements |
+<p align="center">
+  <img src="./assets/demo.svg" width="100%" alt="Animated demo showing streaming draft, verified synonym card, inline controls, and Nova-3 pronunciation check">
+</p>
 
 ---
 
-## Architecture
+## Engineering Highlights
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Resilient Multi-Key AI</h3>
+      <ul>
+        <li>Up to <strong>6 Gemini API key slots</strong> with automatic rotation on <code>429</code>, <code>401</code>, <code>403</code>, and transient <code>5xx</code>/timeouts.</li>
+        <li>Cooldowns scoped to <code>(key, model)</code> so a quota limit on the primary model never disables that key on fallback models.</li>
+        <li>No global generation lock — concurrent learners and the daily scheduler run in parallel.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Lexical Verification Layer</h3>
+      <ul>
+        <li>Offline <strong>CEFR-J v1.5</strong> + <strong>Octanove C1/C2</strong> CSV lookup verifies approximate LLM level labels without network calls.</li>
+        <li>Fail-soft cross-checks via <strong>FreeDictionaryAPI</strong>, <strong>dictionaryapi.dev</strong>, <strong>Datamuse</strong> (exact headword frequency), <strong>Tatoeba</strong>, <strong>LanguageTool</strong>, and optional <strong>Merriam-Webster v3</strong>.</li>
+        <li>Partial-outage guards prevent <code>503</code>/<code>429</code> hiccups from poisoning SQLite caches.</li>
+      </ul>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Audio &amp; Voice Practice</h3>
+      <ul>
+        <li><strong>Deepgram Aura-2 TTS</strong> with default <code>0.80×</code> learner pace, instant <code>1.00×</code> toggle, and MP3/<code>file_id</code> SQLite caching.</li>
+        <li><strong>Deepgram Nova-3 STT</strong> scores spoken voice notes <code>0–100</code> with word-by-word alignment, phonetic hints, and WPM pace feedback — deliberately <em>without</em> keyterm biasing.</li>
+        <li><em>Honest limit:</em> STT measures intelligibility/alignment, not phoneme-level acoustic scoring.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Retention &amp; Admin Console</h3>
+      <ul>
+        <li>In-card self-check mini-quizzes, <code>/vocab</code> personal dictionary, and <code>/progress</code> hub (XP, ranks, streaks, flashcards, blitz quiz, badges).</li>
+        <li>Role-aware interactive <code>/help</code> hides admin docs and key hints from regular learners.</li>
+        <li>Inline <code>/admin</code> dashboard: live API health probe, Gemini &amp; Deepgram metrics, MW probe, safe cache cleanup, <code>/dgkey</code>, <code>/mwkey</code>, and <code>/broadcast</code>.</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+---
+
+## System Architecture
+
+<p align="center">
+  <img src="./assets/architecture.svg" width="100%" alt="Animated architecture pipeline showing Telegram dispatcher, Gemini failover, fail-soft dictionaries, Deepgram audio, and SQLite WAL">
+</p>
+
+---
+
+## Security & Honest Evaluation
+
+<p align="center">
+  <img src="./assets/security-eval.svg" width="100%" alt="Security-by-design controls and honest 200-word benchmark">
+</p>
+
+I built this bot with the same security mindset I bring to my **cybersecurity and penetration testing** studies:
+- **Zero-secret repository:** Full `git log` scanned (`0` keys, tokens, or private keys); `.env`, databases, backups, and `*.heartbeat` files excluded in both `.gitignore` and `.dockerignore`.
+- **Least-privilege runtime:** Containers run as non-root `UID 10001`; admin runtime key messages (`/dgkey`, `/mwkey`) auto-delete and persist in `0600` files outside Git and backups.
+- **No blind trust in LLMs:** Prompt-injection isolation (`app/prompts.py`), strict Pydantic v2 validation (`extra="forbid"`, duplicate JSON key rejection), HTML output escaping, and explicit accuracy caveats in [`docs/EVALUATION_RU.md`](docs/EVALUATION_RU.md).
+- **Privacy by default:** Telegram IDs and tokens never leave to third-party lexical APIs; `/practice` voice recordings stay strictly in memory (`io.BytesIO`) and are never written to disk.
+
+---
+
+<details>
+<summary><strong>Explore Module Map</strong></summary>
+
+<br>
 
 | Module | Responsibility |
 |---|---|
-| [`app/bot.py`](app/bot.py) | `aiogram` 3 dispatcher, handlers, global `@dp.error()`, per-user queuing, voice handler, polling heartbeat |
-| [`app/llm.py`](app/llm.py) | Async Gemini REST client with up to 6 key slots, per-`(key, model)` `429` cooldowns, concurrent calls, and fallback model discovery |
-| [`app/schema.py`](app/schema.py) & [`app/prompts.py`](app/prompts.py) | Strict Pydantic v2 validation (`extra="forbid"`, duplicate JSON key rejection) and prompt rules |
-| [`app/lexicon.py`](app/lexicon.py) & [`app/cefr.py`](app/cefr.py) | FreeDictionaryAPI, `dictionaryapi.dev`, Datamuse, Tatoeba, LanguageTool, and offline CEFR-J/Octanove lookup |
-| [`app/mw.py`](app/mw.py) | Optional Merriam-Webster v3 client with markup cleanup, SQLite cache, live key probe, and `0600` runtime store |
-| [`app/tts.py`](app/tts.py) & [`app/pronunciation.py`](app/pronunciation.py) | Deepgram Aura-2 TTS + Nova-3 STT failover client and deterministic `0–100` intelligibility scorer |
-| [`app/cards.py`](app/cards.py) & [`app/render.py`](app/render.py) | Safe HTML renderer, card caching, streak calculation, and inline button builders |
-| [`app/progress.py`](app/progress.py), [`app/admin_ui.py`](app/admin_ui.py), [`app/help_ui.py`](app/help_ui.py) | RichMessage + HTML fallback views for learners, admins, and interactive help |
-| [`app/ui_transport.py`](app/ui_transport.py) | Bot API RichMessage sender with automatic HTML fallback |
-| [`app/db.py`](app/db.py), [`app/lock.py`](app/lock.py), [`app/scheduler.py`](app/scheduler.py) | SQLite WAL persistence, OS single-instance lock, and atomic timezone-aware daily delivery |
-| [`app/backup.py`](app/backup.py), [`app/health.py`](app/health.py), [`app/cli.py`](app/cli.py) | Online SQLite backups (`0600`, 14-day retention), integrity/heartbeat healthcheck, and local setup/eval CLI |
+| [`app/bot.py`](app/bot.py) | `aiogram` 3 dispatcher, handlers, global `@dp.error()`, per-user queue, voice flow, polling heartbeat |
+| [`app/llm.py`](app/llm.py) | Async Gemini REST client with 6 key slots, `(key, model)` cooldowns, and fallback model discovery |
+| [`app/schema.py`](app/schema.py) & [`app/prompts.py`](app/prompts.py) | Strict Pydantic v2 contracts and prompt-injection-isolated system prompts |
+| [`app/lexicon.py`](app/lexicon.py) & [`app/cefr.py`](app/cefr.py) | FreeDictionaryAPI, `dictionaryapi.dev`, Datamuse, Tatoeba, LanguageTool, and offline CEFR-J/Octanove profiles |
+| [`app/mw.py`](app/mw.py) | Optional Merriam-Webster v3 client with markup cleanup, SQLite cache, live probe, and `0600` store |
+| [`app/tts.py`](app/tts.py) & [`app/pronunciation.py`](app/pronunciation.py) | Deepgram Aura-2 TTS + Nova-3 STT failover and deterministic `0–100` intelligibility scorer |
+| [`app/cards.py`](app/cards.py) & [`app/render.py`](app/render.py) | Safe HTML renderer, card caching, streak calculation, and inline keyboard builders |
+| [`app/progress.py`](app/progress.py), [`app/admin_ui.py`](app/admin_ui.py), [`app/help_ui.py`](app/help_ui.py) | Native RichMessage + HTML fallback views for learners, admins, and interactive `/help` |
+| [`app/db.py`](app/db.py), [`app/lock.py`](app/lock.py), [`app/scheduler.py`](app/scheduler.py) | SQLite WAL storage, OS single-instance lock, and timezone-aware daily delivery |
+| [`app/backup.py`](app/backup.py), [`app/health.py`](app/health.py), [`app/cli.py`](app/cli.py) | Online SQLite snapshots (`0600`, 14d retention), integrity/heartbeat healthcheck, and setup/eval CLI |
 
----
+</details>
 
-## Honest Model Evaluation
+<details>
+<summary><strong>Bot Command Reference</strong></summary>
 
-A reproducible 200-word benchmark (`100 RU + 100 EN`, [`scripts/evaluate_200.py`](scripts/evaluate_200.py), [`docs/EVALUATION_RU.md`](docs/EVALUATION_RU.md)) measured `gemini-3.5-flash-lite`:
+<br>
 
-- **193 / 200** responses passed strict Pydantic schema validation within ≤2 attempts (`7` remained invalid).
-- Schema validity is explicitly **not** equated with semantic accuracy: manual spot checks found lexical errors (e.g., false synonyms or overly rigid grammar advice), which motivated external dictionary cross-checks and visible disclaimers.
+| Command | Role | Description |
+|---|---|---|
+| `/start` | All | Submit access request (closed by default) or select CEFR levels |
+| `/help` | Users | Role-aware interactive help center |
+| `/say <phrase>` | Users | Synthesize English audio (`0.80×` / `1.00×`) |
+| `/practice <phrase>` | Users | Voice pronunciation check (`0–100`, `1–20s`, RAM-only) |
+| `/define <word>` | Users | Dictionary definitions, IPA, frequency, synonyms & antonyms |
+| `/vocab` | Users | Personal saved dictionary with pagination |
+| `/progress` | Users | XP, streak, badges, flashcards, blitz quiz & speech average |
+| `/check <text>` | Users | Grammar/spelling check via LanguageTool (`10/min` cap) |
+| `/settings`, `/levels`, `/level`, `/timezone`, `/time`, `/topics`, `/translation`, `/count`, `/daily`, `/id` | Users | Personal learning preferences & daily scheduler setup |
+| `/admin`, `/stats`, `/health`, `/requests`, `/users`, `/user`, `/history`, `/allow`, `/revoke`, `/pause`, `/resume`, `/feedback`, `/dgkey`, `/mwkey`, `/broadcast` | Admins | Management console, API probes, runtime keys & announcements |
 
----
+</details>
 
-## Quick Start
+<details>
+<summary><strong>Quick Start (Local &amp; Docker Compose)</strong></summary>
 
-### 1. Local Setup (Python 3.12+)
+<br>
 
-Linux / macOS:
+**Local (Python 3.12+)**
 
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.lock
 cp .env.example .env
+python -m app.cli identify   # discover your Telegram ID (stop main bot first)
+python -m app.cli models     # list Gemini models available to your key
+python -m app.bot
 ```
 
-Windows (PowerShell):
+On Windows (PowerShell), use `.venv\Scripts\python` and `Copy-Item .env.example .env`. Never run two polling instances with the same `TELEGRAM_BOT_TOKEN`.
 
-```powershell
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.lock
-Copy-Item .env.example .env
-```
-
-Fill in the required variables in `.env` (`TELEGRAM_BOT_TOKEN`, `ADMIN_IDS`, `GEMINI_API_KEY_1`, `GEMINI_MODEL`, `ALLOW_EXTERNAL_AI=true`). Helper commands:
+**Docker Compose**
 
 ```bash
-python -m app.cli identify   # discover your Telegram numeric ID (stop main bot first)
-python -m app.cli models     # list available Gemini generateContent models
-python -m app.bot            # start the bot
-```
-
-> Never run two instances simultaneously with the same `TELEGRAM_BOT_TOKEN`.
-
-### 2. Docker Compose Deployment
-
-Ships with a non-root [`Dockerfile`](Dockerfile) (UID `10001`), hardened [`.dockerignore`](.dockerignore), persistent `bot-data` volume, daily SQLite backups, log rotation, and `HEALTHCHECK`.
-
-Set `BACKUP_HOST_DIR=./backups` in `.env` (or any host path you prefer) before launching:
-
-```bash
+# Set BACKUP_HOST_DIR=./backups in .env (or your preferred host path)
 docker compose config --quiet
 docker compose up -d --build
 docker inspect --format '{{.State.Status}}:{{.State.Health.Status}}' $(docker compose ps -q bot)
 ```
 
----
+</details>
 
-## Configuration Reference
+<details>
+<summary><strong>Environment Variables</strong></summary>
+
+<br>
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
@@ -127,24 +172,26 @@ docker inspect --format '{{.State.Status}}:{{.State.Health.Status}}' $(docker co
 | `ADMIN_IDS` | Yes | — | Comma-separated numeric Telegram IDs |
 | `GEMINI_API_KEY_1..6` | Yes* | — | Google AI Studio key slot(s) (*or legacy `GEMINI_API_KEY`) |
 | `GEMINI_ACTIVE_KEY_INDEX` | No | `1` | Starting key slot (`1`–`6`) |
-| `GEMINI_MODEL` | Yes | — | Primary model ID without `models/` |
-| `GEMINI_FALLBACK_MODELS` | No | — | Optional comma-separated fallback model IDs |
+| `GEMINI_MODEL` | Yes | — | Primary model ID (without `models/`) |
+| `GEMINI_FALLBACK_MODELS` | No | — | Optional comma-separated fallback models |
 | `ALLOW_EXTERNAL_AI` | Yes | `false` | Must be `true` to send queries to Gemini |
 | `DATABASE_PATH` | No | `data/bot.sqlite3` | SQLite WAL file path |
 | `REQUEST_COOLDOWN_SECONDS` | No | `15` | Per-user request spacing |
 | `MODEL_TIMEOUT_SECONDS` | No | `90` | Gemini request timeout |
-| `DEEPGRAM_API_KEY_1..6` | No | — | Optional Aura-2 TTS & Nova-3 STT keys (also manageable via `/dgkey`) |
-| `DEEPGRAM_MODEL` | No | `aura-2-athena-en` | Deepgram voice preset |
-| `DEEPGRAM_SPEED` | No | `0.80` | Speech pace (`0.7`–`1.5` or `default`) |
-| `MERRIAM_WEBSTER_DICT_KEY` / `MERRIAM_WEBSTER_THES_KEY` | No | — | Optional MW v3 non-commercial keys (also manageable via `/mwkey`) |
-| `BACKUP_HOST_DIR` | No | `/data/english-synonyms/backups` | Docker Compose host directory mounted to `/app/backups` |
-| `HEARTBEAT_REQUIRED` | No | `false` | Require `<db>.heartbeat` freshness in `python -m app.health` |
+| `DEEPGRAM_API_KEY_1..6` | No | — | Optional Aura-2 TTS / Nova-3 STT keys (also via `/dgkey`) |
+| `DEEPGRAM_MODEL` / `DEEPGRAM_SPEED` | No | `aura-2-athena-en` / `0.80` | Voice preset and learner pace (`0.7`–`1.5` or `default`) |
+| `MERRIAM_WEBSTER_DICT_KEY` / `MERRIAM_WEBSTER_THES_KEY` | No | — | Optional MW v3 non-commercial keys (also via `/mwkey`) |
+| `BACKUP_HOST_DIR` | No | `/data/english-synonyms/backups` | Docker host directory mounted to `/app/backups` |
+| `HEARTBEAT_REQUIRED` | No | `false` | Require `<db>.heartbeat` freshness in `app.health` |
 
----
+</details>
 
-## Testing & CI
+<details>
+<summary><strong>Testing &amp; CI Pipeline</strong></summary>
 
-All **108** offline unit, integration, reliability, and role-based E2E tests run without network access or real API keys:
+<br>
+
+All **108** tests run offline with mocked HTTP and Telegram transports — zero API keys required:
 
 ```bash
 python -m unittest discover -s tests -q
@@ -153,15 +200,20 @@ python -m compileall -q app scripts tests
 ruff check app scripts tests
 ```
 
-GitHub Actions ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs:
-- Full test matrix on `ubuntu-latest` and `windows-latest` (Python 3.12)
-- Tracked-secret/runtime-file hygiene check and `ruff check`
-- Clean Docker image build verification
+GitHub Actions ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) validates every push across `ubuntu-latest` and `windows-latest`: dependency integrity, bytecode compilation, 108 unit & role-based E2E tests, tracked-file secret hygiene, `ruff`, and clean Docker image build.
+
+</details>
 
 ---
 
-## Security, Privacy & Governance
+<p align="center">
+  <strong>Azizbek Yaxyoxonov</strong> · 4th-year Cybersecurity Student, University of Wolverhampton<br>
+  <a href="https://github.com/wtfazik">GitHub</a> ·
+  <a href="https://github.com/wtfazik/6CS031-Cyber-Threat-Intelligence-Portfolio">CTI Portfolio</a> ·
+  <a href="https://www.linkedin.com/in/azizbek-y-502869298/">LinkedIn</a> ·
+  <a href="https://t.me/wtf_azik">Telegram</a>
+</p>
 
-- [Security Policy](SECURITY.md) — private vulnerability reporting, `0600` runtime key stores, in-memory voice handling, SSRF allowlist, and data minimization.
-- [Contributing Guide](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md)
-- [MIT License](LICENSE) · [Third-Party Datasets & API Attributions](THIRD_PARTY_NOTICES.md)
+<p align="center">
+  <sub><a href="LICENSE">MIT License</a> · <a href="THIRD_PARTY_NOTICES.md">Third-Party Attributions</a> · <a href="SECURITY.md">Security Policy</a></sub>
+</p>

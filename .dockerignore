@@ -5,6 +5,7 @@
 .venv
 .ruff_cache
 .pytest_cache
+assets
 data
 backups
 docs
