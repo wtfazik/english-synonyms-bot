@@ -1,8 +1,4 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./assets/overview-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="./assets/overview-light.svg">
-  <img alt="English Synonyms Bot. In a 200-word schema run on gemini-3.5-flash-lite, 193 words passed strict Pydantic validation in at most two tries and 7 failed." src="./assets/overview-light.svg" width="100%">
-</picture>
+![English Synonyms Bot. In a 200-word schema run on gemini-3.5-flash-lite, 193 words passed strict Pydantic validation in at most two tries and 7 failed.](assets/overview.svg)
 
 # English Synonyms Bot
 
@@ -16,11 +12,7 @@ I put six Gemini API keys in `.env` and still hit HTTP 503. A quota error on the
 
 ## Request path
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./assets/pipeline-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="./assets/pipeline-light.svg">
-  <img alt="Request path from Telegram update through Gemini rotation, Pydantic schema check, lexicon verification, and SQLite WAL storage, with optional Deepgram audio, Merriam-Webster lookup, and health backups." src="./assets/pipeline-light.svg" width="100%">
-</picture>
+![Request path from Telegram update through Gemini rotation, Pydantic schema check, lexicon verification, and SQLite WAL storage, with optional Deepgram audio, Merriam-Webster lookup, and health backups.](assets/pipeline.svg)
 
 Each learner sends a Russian or English word. `app/bot.py` puts it in a per-user queue with a configurable cooldown (`15s` by default), calls `app/llm.py` for structured JSON, and validates the response against strict Pydantic v2 models in `app/schema.py`. Offline CEFR-J v1.5 and Octanove C1/C2 CSV tables verify approximate level tags without network calls. Optional public dictionary APIs (`freedictionaryapi.com`, `dictionaryapi.dev`, Datamuse, Tatoeba, LanguageTool) and an optional Merriam-Webster v3 key add IPA, frequency, examples, and grammar checks without blocking card delivery when an external host fails.
 
