@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="english-synonyms-bot — Animated Portfolio Banner">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090d16"/>
+      <stop offset="52%" stop-color="#0f1729"/>
+      <stop offset="100%" stop-color="#0b1322"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="18%" cy="22%" r="48%">
+      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="84%" cy="76%" r="46%">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="blade1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#94a3b8"/>
+    </linearGradient>
+    <linearGradient id="blade2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2dd4bf"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="accentLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.9"/>
+      <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#94a3b8" stroke-opacity="0.045" stroke-width="1"/>
+    </pattern>
+    <clipPath id="cardClip">
+      <rect x="0" y="0" width="1200" height="360" rx="20"/>
+    </clipPath>
+    <clipPath id="typeReveal">
+      <rect x="200" y="182" height="34" width="870">
+        <animate attributeName="width" values="0;870;870;0" keyTimes="0;0.34;0.90;1" dur="9s" begin="-3.5s" repeatCount="indefinite"/>
+      </rect>
+    </clipPath>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+      @keyframes pulseDot {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.35; }
+      }
+      .dotPulse { animation: pulseDot 2.2s ease-in-out infinite; }
+    </style>
+  </defs>
+
+  <g clip-path="url(#cardClip)">
+    <rect width="1200" height="360" fill="url(#bg)"/>
+    <rect width="1200" height="360" fill="url(#grid)"/>
+    <ellipse cx="220" cy="70" rx="440" ry="260" fill="url(#glowA)">
+      <animate attributeName="rx" values="440;490;440" dur="8s" repeatCount="indefinite"/>
+    </ellipse>
+    <ellipse cx="1010" cy="290" rx="420" ry="240" fill="url(#glowB)">
+      <animate attributeName="ry" values="240;290;240" dur="9s" repeatCount="indefinite"/>
+    </ellipse>
+
+    <rect x="0.75" y="0.75" width="1198.5" height="358.5" rx="19.5" fill="none" stroke="#334155" stroke-opacity="0.65" stroke-width="1.5"/>
+
+    <!-- Top status row -->
+    <text x="64" y="54" class="mono" font-size="12" letter-spacing="2.2" fill="#94a3b8">WTFAZIK / PORTFOLIO PROJECT · TELEGRAM BOT</text>
+    <g transform="translate(884, 34)">
+      <rect width="252" height="28" rx="14" fill="#0f2321" stroke="#2dd4bf" stroke-opacity="0.38"/>
+      <circle cx="18" cy="14" r="4" fill="#34d399" class="dotPulse"/>
+      <text x="32" y="18.5" class="mono" font-size="11.5" font-weight="600" fill="#99f6e4">CI GREEN · 108 OFFLINE TESTS</text>
+    </g>
+
+    <!-- Precision geometric emblem (outer static position, inner SMIL float — never collides with header) -->
+    <g transform="translate(64, 108)">
+      <g>
+        <animateTransform attributeName="transform" type="translate" values="0,0;0,-5;0,0" dur="5.5s" repeatCount="indefinite"/>
+        <rect x="0" y="0" width="102" height="102" rx="24" fill="#111a2e" stroke="#334155" stroke-width="1.2"/>
+        <g transform="translate(51,51) rotate(-12)">
+          <rect x="-27" y="-23" width="39" height="35" rx="10" fill="url(#blade2)" fill-opacity="0.92"/>
+          <rect x="-12" y="-12" width="39" height="35" rx="10" fill="url(#blade1)" fill-opacity="0.96"/>
+          <path d="M -3 1 C 2 -4, 10 6, 16 1 M -3 9 C 2 4, 10 14, 16 9" fill="none" stroke="#0f172a" stroke-width="2.6" stroke-linecap="round"/>
+        </g>
+        <circle cx="83" cy="19" r="2.5" fill="#f59e0b" fill-opacity="0.9"/>
+      </g>
+    </g>
+
+    <!-- Main title -->
+    <text x="200" y="148" class="sans" font-size="52" font-weight="700" letter-spacing="-1.2" fill="#f8fafc">
+      english-synonyms-bot
+    </text>
+
+    <!-- Animated accent rule -->
+    <rect x="200" y="166" width="680" height="2.2" rx="1.1" fill="url(#accentLine)">
+      <animate attributeName="width" values="180;680;680;180" keyTimes="0;0.30;0.88;1" dur="9s" begin="-3.5s" repeatCount="indefinite"/>
+    </rect>
+
+    <!-- Typing subtitle (fully unclipped inside x=200..1070) -->
+    <g clip-path="url(#typeReveal)">
+      <text x="200" y="206" class="mono" font-size="16" fill="#cbd5e1">
+        Context-first English synonyms · CEFR check · Voice practice · Security-by-design
+      </text>
+    </g>
+    <rect x="1004" y="191" width="2.4" height="19" rx="1" fill="#2dd4bf">
+      <animate attributeName="x" values="200;1004;1004;200" keyTimes="0;0.34;0.90;1" dur="9s" begin="-3.5s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="1;1;0;1;0;1" dur="1.1s" repeatCount="indefinite"/>
+    </rect>
+
+    <text x="200" y="242" class="sans" font-size="14.5" fill="#94a3b8">
+      Built for Russian learners · Multi-key Gemini failover · Fail-soft open-source dictionaries · Non-root Docker
+    </text>
+
+    <line x1="64" y1="278" x2="1136" y2="278" stroke="#1e293b" stroke-width="1"/>
+
+    <!-- Tech pills sized cleanly inside 1072px (x=64..1136) -->
+    <g transform="translate(64, 297)" class="mono" font-size="11.2" font-weight="500">
+      <g transform="translate(0,0)">
+        <rect width="108" height="30" rx="8" fill="#111c33" stroke="#334155"/>
+        <circle cx="14" cy="15" r="3.2" fill="#38bdf8"/>
+        <text x="24" y="19" fill="#e2e8f0">Python 3.12</text>
+      </g>
+      <g transform="translate(116,0)">
+        <rect width="98" height="30" rx="8" fill="#111c33" stroke="#334155"/>
+        <circle cx="14" cy="15" r="3.2" fill="#2dd4bf"/>
+        <text x="24" y="19" fill="#e2e8f0">aiogram 3</text>
+      </g>
+      <g transform="translate(222,0)">
+        <rect width="110" height="30" rx="8" fill="#111c33" stroke="#334155"/>
+        <circle cx="14" cy="15" r="3.2" fill="#f59e0b"/>
+        <text x="24" y="19" fill="#e2e8f0">Pydantic v2</text>
+      </g>
+      <g transform="translate(340,0)">
+        <rect width="106" height="30" rx="8" fill="#111c33" stroke="#334155"/>
+        <circle cx="14" cy="15" r="3.2" fill="#34d399"/>
+        <text x="24" y="19" fill="#e2e8f0">SQLite WAL</text>
+      </g>
+      <g transform="translate(454,0)">
+        <rect width="110" height="30" rx="8" fill="#111c33" stroke="#334155"/>
+        <circle cx="14" cy="15" r="3.2" fill="#a78bfa"/>
+        <text x="24" y="19" fill="#e2e8f0">Gemini API</text>
+      </g>
+      <g transform="translate(572,0)">
+        <rect width="146" height="30" rx="8" fill="#111c33" stroke="#334155"/>
+        <circle cx="14" cy="15" r="3.2" fill="#fb7185"/>
+        <text x="24" y="19" fill="#e2e8f0">Deepgram TTS/STT</text>
+      </g>
+      <g transform="translate(726,0)">
+        <rect width="170" height="30" rx="8" fill="#111c33" stroke="#334155"/>
+        <circle cx="14" cy="15" r="3.2" fill="#60a5fa"/>
+        <text x="24" y="19" fill="#e2e8f0">Docker · UID 10001</text>
+      </g>
+      <g transform="translate(904,0)">
+        <rect width="168" height="30" rx="8" fill="#111c33" stroke="#334155"/>
+        <circle cx="14" cy="15" r="3.2" fill="#94a3b8"/>
+        <text x="24" y="19" fill="#cbd5e1">MIT · 193/200 sch.</text>
+      </g>
+    </g>
+  </g>
+</svg>
