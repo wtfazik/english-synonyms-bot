@@ -1,10 +1,13 @@
 import asyncio
+import json
 import logging
 import os
 import re
+import secrets
 import time
 import random
 from contextlib import suppress
+from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -13,6 +16,7 @@ from aiogram.filters import Command
 from aiogram.types import (
     BufferedInputFile,
     CallbackQuery,
+    CopyTextButton,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
@@ -28,7 +32,7 @@ from .schema import Card, Collection, Clarification
 from .render import render_result, pack_messages, short
 from .cards import fetch_card_cached, prepare_card_interaction, update_card_markup, user_today, vocab_markup
 from .lexicon import Lexicon, is_safe_audio_url
-from .tts import DeepgramTTS, TTSError
+from .tts import DeepgramTTS, TTSError, clean_tts_text
 from .ui_transport import edit_rich, send_rich
 from .admin_ui import (
     admin_deepgram_view,
@@ -43,10 +47,32 @@ from .progress import badges_view, flashcard_view, progress_home_view, vocab_qui
 from .scheduler import run_scheduler
 from .backup import run_backups
 
+BOT_SHORT_DESCRIPTION="Английские синонимы по уровням CEFR, примеры, озвучка Deepgram, словарь и ежедневные карточки."
+BOT_DESCRIPTION=(
+    "Помогает подбирать точные английские синонимы вместо заучивания одного слова.\n\n"
+    "Что внутри:\n"
+    "• Карточки по выбранным уровням (A1–C2) с контекстом и примерами\n"
+    "• Озвучка слов и фраз (спокойный темп 0.8× и обычный 1.0×)\n"
+    "• Личный словарь, мини-квизы и ежедневная рассылка\n"
+    "• Проверка английских предложений через /check\n\n"
+    "Доступ закрытый (до 7 человек). Нажмите «Начать», чтобы подать заявку."
+)
+APPROVED_WELCOME=(
+    "<b>Доступ открыт</b>\n\n"
+    "Добро пожаловать! Сначала выберите один или несколько уровней (например, B1 и B2), "
+    "а потом просто пришлите любое русское или английское слово.\n\n"
+    "Полезные команды:\n"
+    "• /say фраза — озвучить любое слово или предложение\n"
+    "• /vocab — личный словарь\n"
+    "• /progress — прогресс и квизы\n"
+    "• /check фраза — проверка английского текста"
+)
+
 HELP="""📚 Пришлите русское или английское слово.
 Пояснения и уровни созданы моделью, возможны ошибки (часть уровней сверяется с CEFR-J).
 Слова и ваши учебные настройки обрабатываются Gemini от Google.
 
+/say фраза — озвучить любое слово или предложение
 /vocab — мой словарь (сохранённые слова)
 /progress — мой прогресс, достижения и тренировки
 /check фраза — проверка английского текста (LanguageTool)
@@ -66,6 +92,58 @@ LEVELS=("A1","A2","B1","B2","C1","C2")
 VOCAB_PAGE_SIZE=8
 REPAIR_HINT=("Предыдущая карточка была отмечена учеником как ошибочная. Перепроверь основной смысл, "
              "часть речи, написание, уровни CEFR, контекст и исключи противоположности, несинонимы и неточные примеры.")
+
+def _parse_tts_items(action):
+    raw=action.get("tts_items_json") or ""
+    if raw:
+        try:
+            loaded=json.loads(raw)
+            if isinstance(loaded,list):
+                items=[
+                    {"w":str(x.get("w") or "").strip(),"ex":str(x.get("ex") or "").strip()}
+                    for x in loaded if isinstance(x,dict) and str(x.get("w") or "").strip()
+                ]
+                if items:
+                    return items[:5]
+        except (ValueError,TypeError):
+            pass
+    candidates=[action.get("top_en") or "",action.get("example_word") or "",action.get("word") or ""]
+    fallback=next((w.strip() for w in candidates if w and re.search(r"[A-Za-z]",w)),"")
+    return [{"w":fallback,"ex":""}] if fallback else []
+
+def _audio_controls_markup(token,items,idx,used_speed,*,is_example=False):
+    is_slow=used_speed is not None and used_speed<=0.85
+    cur_mode="slow" if is_slow else "fast"
+    next_mode="fast" if is_slow else "slow"
+    kind="aude" if is_example else "audw"
+    top_row=[
+        InlineKeyboardButton(
+            text="1.0× Обычный" if is_slow else "0.8× Медленнее",
+            callback_data=f"{kind}:{token}:{idx}:{next_mode}",
+        )
+    ]
+    current=items[idx] if 0<=idx<len(items) else {"w":"","ex":""}
+    if is_example:
+        top_row.append(InlineKeyboardButton(text="↩ Слово",callback_data=f"audw:{token}:{idx}:{cur_mode}"))
+    elif current.get("ex"):
+        top_row.append(InlineKeyboardButton(text="💬 Пример",callback_data=f"aude:{token}:{idx}:{cur_mode}"))
+    rows=[top_row]
+    others=[
+        InlineKeyboardButton(text=short(item["w"],16),callback_data=f"audw:{token}:{i}:{cur_mode}")
+        for i,item in enumerate(items) if i!=idx and item.get("w")
+    ]
+    for offset in range(0,len(others),2):
+        rows.append(others[offset:offset+2])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+def _user_identity_html(user):
+    full_name=" ".join(p for p in [getattr(user,"first_name",""),getattr(user,"last_name","")] if p).strip() or f"ID {user.id}"
+    safe_name=escape(short(full_name,48))
+    link=f'<a href="tg://user?id={user.id}">{safe_name}</a>'
+    username=getattr(user,"username",None)
+    if username:
+        return f"{link} (@{escape(username)})"
+    return link
 
 def selected_levels(user):
     return tuple(level for level in LEVELS if level in (user.get("levels") or "").split(","))
@@ -210,6 +288,46 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
     async def identity(m:Message):
         if m.chat.type=="private":
             await m.answer(f"Ваш Telegram ID — {m.from_user.id}")
+    async def send_tts_audio(target_msg,text_to_speak,*,reply_markup=None,slow=False,speed=None,audio_url=""):
+        try:
+            result=await tts.synthesize(text_to_speak,slow=slow,speed=speed)
+            safe_name=re.sub(r"[^a-zA-Z0-9_-]","_",text_to_speak)[:30] or "audio"
+            speed_val=1.00 if result.speed is None else result.speed
+            performer=f"{tts.voice_title()} · {speed_val:.2f}×"
+            title=short(text_to_speak,60)
+            caption=text_to_speak[:1000] if len(text_to_speak)>60 else None
+            sent=None
+            if result.file_id:
+                with suppress(TelegramAPIError):
+                    sent=await target_msg.answer_audio(
+                        result.file_id,
+                        title=title,
+                        performer=performer,
+                        caption=caption,
+                        reply_markup=reply_markup,
+                    )
+            if sent is None and result.audio_bytes:
+                sent=await target_msg.answer_audio(
+                    BufferedInputFile(result.audio_bytes,filename=f"{safe_name}.mp3"),
+                    title=title,
+                    performer=performer,
+                    caption=caption,
+                    reply_markup=reply_markup,
+                )
+                if getattr(sent,"audio",None) and getattr(sent.audio,"file_id",""):
+                    tts.remember_file_id(result.cache_key,sent.audio.file_id)
+            return result
+        except TTSError as exc:
+            if is_safe_audio_url(audio_url):
+                link_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="Открыть запись словаря",url=audio_url)]])
+                await target_msg.answer(str(exc),reply_markup=link_markup)
+            else:
+                await target_msg.answer(str(exc))
+            return None
+        except TelegramAPIError:
+            await target_msg.answer("Не удалось отправить аудио в Telegram. Попробуйте ещё раз.")
+            return None
     @dp.message(Command("start"))
     async def start(m:Message):
         if m.chat.type!="private":
@@ -217,13 +335,24 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
         uid=m.from_user.id
         if access(uid):
             if not selected_levels(db.user(uid)):
-                await m.answer("👋 Добро пожаловать! Выберите один или несколько уровней. Например, B1 и C1.",reply_markup=keyboard(db.user(uid)))
+                await m.answer(APPROVED_WELCOME,parse_mode="HTML",reply_markup=keyboard(db.user(uid)))
             else:
                 await m.answer("👋 Пришлите русское или английское слово. /help покажет команды.")
                 await settings(m,uid)
         else:
-            await m.answer(f"🔒 Доступ по разрешению администратора. Ваш ID — {uid}.\nНажмите для заявки.",
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Запросить доступ",callback_data="request",style="primary")]]))
+            markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="Запросить доступ",callback_data="request",style="primary")],
+                [InlineKeyboardButton(text="Скопировать ID",copy_text=CopyTextButton(text=str(uid)))],
+            ])
+            await m.answer(
+                "<b>Доступ по приглашению</b>\n\n"
+                "Этот бот работает для небольшой группы (до 7 человек). "
+                "Нажмите кнопку ниже — заявка сразу уйдёт администратору, "
+                "а когда доступ откроют, сюда придёт уведомление.\n\n"
+                f"Ваш Telegram ID: <code>{uid}</code>",
+                parse_mode="HTML",
+                reply_markup=markup,
+            )
     @dp.callback_query()
     async def callback(q:CallbackQuery):
         if not q.message or q.message.chat.type!="private":
@@ -261,9 +390,34 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
                 rich,fb_html,markup=admin_stats_view(db,model,config,lexicon,tts=tts)
                 await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif action_name=="dg":
-                force=len(parts)>=3 and parts[2]=="refresh"
+                sub_op=parts[2] if len(parts)>=3 else ""
+                if not tts or not tts.enabled():
+                    await safe_answer(q,"Deepgram не настроен.")
+                    rich,fb_html,markup=admin_deepgram_view(tts,None)
+                    await edit_rich(q.message,rich,fb_html,reply_markup=markup)
+                    return
+                if sub_op=="test":
+                    await safe_answer(q,"Отправляю тест звука…")
+                    await send_tts_audio(q.message,"Hello. Audio is working clearly.")
+                    rich,fb_html,markup=admin_deepgram_view(tts,tts.cached_balances())
+                    await edit_rich(q.message,rich,fb_html,reply_markup=markup)
+                    return
+                if sub_op=="voice":
+                    tts.cycle_model()
+                    await safe_answer(q,f"Голос: {tts.voice_title()}")
+                    rich,fb_html,markup=admin_deepgram_view(tts,tts.cached_balances())
+                    await edit_rich(q.message,rich,fb_html,reply_markup=markup)
+                    return
+                if sub_op=="speed":
+                    new_speed=tts.cycle_speed()
+                    lbl="1.00×" if new_speed is None else f"{new_speed:.2f}×"
+                    await safe_answer(q,f"Темп: {lbl}")
+                    rich,fb_html,markup=admin_deepgram_view(tts,tts.cached_balances())
+                    await edit_rich(q.message,rich,fb_html,reply_markup=markup)
+                    return
+                force=sub_op=="refresh"
                 await safe_answer(q,"Проверяю баланс…" if force else None)
-                balances=await tts.balances(force=force) if (tts and tts.enabled()) else None
+                balances=await tts.balances(force=force)
                 rich,fb_html,markup=admin_deepgram_view(tts,balances)
                 await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif action_name=="reqs":
@@ -322,7 +476,10 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
                 if op in ("allow","revoke"):
                     db.update(target,allowed=int(op=="allow"),requested=0)
                     with suppress(TelegramAPIError):
-                        await q.bot.send_message(target,"Доступ разрешён. Отправьте /start." if op=="allow" else "Доступ отозван.")
+                        if op=="allow":
+                            await q.bot.send_message(target,APPROVED_WELCOME,parse_mode="HTML",reply_markup=keyboard(db.user(target)))
+                        else:
+                            await q.bot.send_message(target,"Доступ к боту закрыт. Если это ошибка, напишите администратору.")
                 elif op in ("pause","resume"):
                     db.update(target,daily=int(op=="resume"))
                 await safe_answer(q,"Готово.")
@@ -334,23 +491,60 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
                 if target in config.admins and action_name=="revoke":
                     await q.message.answer("Администратора нельзя отозвать здесь.")
                     return
-                db.update(target,allowed=int(action_name=="allow"),requested=0)
+                is_allow=action_name=="allow"
+                db.update(target,allowed=int(is_allow),requested=0)
                 with suppress(TelegramAPIError):
-                    await q.message.edit_text(f"Заявка {target} обработана.")
+                    verdict="доступ разрешён" if is_allow else "заявка отклонена"
+                    await q.message.edit_text(f"<b>Заявка</b> <code>{target}</code> — {verdict}.",parse_mode="HTML")
                 with suppress(TelegramAPIError):
-                    await q.bot.send_message(target,"Доступ разрешён. Отправьте /start." if action_name=="allow" else "Заявка отклонена.")
+                    if is_allow:
+                        await q.bot.send_message(target,APPROVED_WELCOME,parse_mode="HTML",reply_markup=keyboard(db.user(target)))
+                    else:
+                        await q.bot.send_message(
+                            target,
+                            f"Заявка отклонена. Если это ошибка, напишите администратору и сообщите ваш ID: <code>{target}</code>.",
+                            parse_mode="HTML",
+                        )
             else:
                 await safe_answer(q)
             return
         if data=="request":
             await safe_answer(q)
             if db.request(uid):
+                who=_user_identity_html(q.from_user)
+                stamp=datetime.now(timezone.utc).strftime("%d.%m %H:%M UTC")
+                admin_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [
+                        InlineKeyboardButton(text="Разрешить",callback_data=f"adm:allow:{uid}",style="success"),
+                        InlineKeyboardButton(text="Отклонить",callback_data=f"adm:revoke:{uid}",style="danger"),
+                    ],
+                    [
+                        InlineKeyboardButton(text="Скопировать ID",copy_text=CopyTextButton(text=str(uid))),
+                    ],
+                ])
+                admin_text=(
+                    "<b>Новая заявка на доступ</b>\n\n"
+                    f"От: {who}\n"
+                    f"ID: <code>{uid}</code>\n"
+                    f"Время: {stamp}"
+                )
                 for admin in config.admins:
                     with suppress(TelegramAPIError):
-                        await q.bot.send_message(admin,f"Запрос доступа от Telegram ID {uid}\n/allow {uid}")
-                await q.message.answer("Заявка отправлена.")
+                        await q.bot.send_message(admin,admin_text,parse_mode="HTML",reply_markup=admin_markup)
+                await q.message.answer(
+                    "<b>Заявка отправлена</b>\n\n"
+                    "Администратор уже получил уведомление. Как только доступ откроют, "
+                    "я пришлю сюда сообщение — ничего дополнительно нажимать не нужно.\n\n"
+                    "Если ответа долго нет, отправить повторно можно через час.",
+                    parse_mode="HTML",
+                )
             else:
-                await q.message.answer("Заявка уже отправлена. Повторить можно через час.")
+                await q.message.answer(
+                    "<b>Заявка уже в обработке</b>\n\n"
+                    "Администратор уже получил уведомление. Ожидайте сообщения об открытии доступа — "
+                    "повторную заявку можно отправить через час.",
+                    parse_mode="HTML",
+                )
             return
         if not access(uid):
             await safe_answer(q,"Доступ закрыт.")
@@ -483,52 +677,48 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
                 with suppress(TelegramAPIError):
                     await q.bot.send_message(admin,notice)
             return
-        if data.startswith("aud:") or data.startswith("auds:"):
-            slow=data.startswith("auds:")
-            token=data.split(":",1)[1]
-            action=db.get_card_action(token)
+        if data.startswith(("aud:","auds:","audw:","aude:")):
+            parts=data.split(":")
+            kind=parts[0]
+            token=parts[1] if len(parts)>=2 else ""
+            action=db.get_card_action(token) if token else None
             if not action or action["user_id"]!=uid:
                 await safe_answer(q,"Аудио для этой карточки недоступно.")
                 return
             audio_url=action.get("audio_url") or ""
-            candidates=[action.get("top_en") or "",action.get("example_word") or "",action.get("word") or ""]
-            target_word=next((w.strip() for w in candidates if w and re.search(r"[A-Za-z]",w)),"")
-            if tts and tts.enabled() and target_word:
-                await safe_answer(q,"Озвучиваю медленнее…" if slow else "Озвучиваю…")
-                try:
-                    result=await tts.synthesize(target_word,slow=slow)
-                    safe_name=re.sub(r"[^a-zA-Z0-9_-]","_",target_word)[:30] or "word"
-                    speed_tag=f" · {result.speed:.2f}×" if result.speed is not None else ""
-                    performer=f"{tts.voice_title()}{speed_tag}"
-                    slow_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                        InlineKeyboardButton(text="0.8× Медленнее",callback_data=f"auds:{token}")]]) if not slow else None
-                    sent=None
-                    if result.file_id:
-                        with suppress(TelegramAPIError):
-                            sent=await q.message.answer_audio(
-                                result.file_id,
-                                title=target_word,
-                                performer=performer,
-                                reply_markup=slow_markup,
-                            )
-                    if sent is None and result.audio_bytes:
-                        sent=await q.message.answer_audio(
-                            BufferedInputFile(result.audio_bytes,filename=f"{safe_name}.mp3"),
-                            title=target_word,
-                            performer=performer,
-                            reply_markup=slow_markup,
-                        )
-                        if getattr(sent,"audio",None) and getattr(sent.audio,"file_id",""):
-                            tts.remember_file_id(result.cache_key,sent.audio.file_id)
-                except TTSError as exc:
-                    if is_safe_audio_url(audio_url):
-                        link_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                            InlineKeyboardButton(text="Открыть запись словаря",url=audio_url)]])
-                        await q.message.answer(str(exc),reply_markup=link_markup)
-                    else:
-                        await q.message.answer(str(exc))
-                except TelegramAPIError:
-                    await q.message.answer("Не удалось отправить аудио в Telegram. Попробуйте ещё раз.")
+            items=_parse_tts_items(action)
+            if tts and tts.enabled() and items:
+                is_example=kind=="aude"
+                idx=0
+                req_speed=None
+                slow=False
+                if kind in ("audw","aude") and len(parts)>=4 and parts[2].isdigit():
+                    idx=min(int(parts[2]),len(items)-1)
+                    req_speed=1.00 if parts[3]=="fast" else 0.80
+                elif kind=="auds":
+                    slow=True
+                    req_speed=0.80
+                else:
+                    # Default card button uses configured default pace (0.80x).
+                    req_speed=1.00 if tts.speed is None else tts.speed
+                chosen=items[idx]
+                target_text=chosen["ex"] if (is_example and chosen.get("ex")) else chosen["w"]
+                if is_example and not chosen.get("ex"):
+                    is_example=False
+                await safe_answer(q,"Озвучиваю пример…" if is_example else "Озвучиваю…")
+                preview_speed=None if abs(req_speed-1.0)<0.001 else req_speed
+                markup=_audio_controls_markup(token,items,idx,preview_speed,is_example=is_example)
+                res=await send_tts_audio(
+                    q.message,
+                    target_text,
+                    reply_markup=markup,
+                    slow=slow,
+                    speed=req_speed,
+                    audio_url=audio_url,
+                )
+                if res is not None and res.speed!=preview_speed:
+                    # Rare case: Deepgram fell back from requested speed; no harm, keep message clean.
+                    pass
                 return
             if is_safe_audio_url(audio_url):
                 await safe_answer(q)
@@ -686,8 +876,11 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
                         "Управление Deepgram (только в личке админа):\n"
                         "/dgkey 1 КЛЮЧ — сохранить слот 1–6 (сообщение удаляется)\n"
                         "/dgkey del 1 — удалить слот 1–6 из локального файла\n"
+                        "/dgkey budget all 200 — задать стартовый бюджет (оценка $)\n"
+                        "/dgkey budget 1 200 — бюджет для конкретного слота\n"
+                        "/dgkey budget clear — сбросить локальные бюджеты\n"
                         "/dgkey model aura-2-athena-en — сменить голос\n"
-                        "/dgkey speed 0.95 — темп 0.7–1.5 или default\n"
+                        "/dgkey speed 0.80 — темп 0.7–1.5 или default (1.0)\n"
                         "/dgkey clear — очистить локальные слоты и вернуться к .env\n"
                         f"Источник: {tts.key_source()} · слотов активно: {len(tts.keys)}"
                     )
@@ -718,6 +911,20 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
                             break
                     del_note="" if deleted else "\nУдалите сообщение с ключом из чата вручную."
                     await m.answer(f"Слот #{slot} сохранён и активирован (всего ключей: {total}, {bal_note}).{del_note}")
+                elif sub=="budget":
+                    if len(parts)==2 and parts[1].lower()=="clear":
+                        tts.clear_runtime_budget()
+                        await m.answer("Локальные бюджеты Deepgram сброшены.")
+                    elif len(parts)==3:
+                        try:
+                            amount=float(parts[2].replace(",","."))
+                            updated=tts.set_runtime_budget(parts[1].lower(),amount)
+                        except ValueError as exc:
+                            await m.answer(str(exc) if "Бюджет" in str(exc) or "слот" in str(exc) or "Сначала" in str(exc) else "Укажите сумму числом, например: /dgkey budget all 200")
+                            return
+                        await m.answer(f"Стартовый бюджет ${amount:.2f} сохранён (слотов: {updated}). Откройте /admin → Deepgram.")
+                    else:
+                        await m.answer("Формат: /dgkey budget all 200 | /dgkey budget 1 200 | /dgkey budget clear")
                 elif sub=="del" and len(parts)==2 and parts[1] in ("1","2","3","4","5","6"):
                     removed=tts.delete_runtime_slot(int(parts[1]))
                     await m.answer(f"Локальный слот #{parts[1]} удалён (активно ключей: {len(tts.keys)})." if removed else f"Локальный слот #{parts[1]} не задан.")
@@ -737,10 +944,10 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
                     except ValueError as exc:
                         await m.answer(str(exc))
                         return
-                    label="1.0 (обычная)" if chosen_speed is None else f"{chosen_speed:.2f}"
+                    label="1.00× (обычная)" if chosen_speed is None else f"{chosen_speed:.2f}×"
                     await m.answer(f"Темп Deepgram обновлён: {label}")
                 else:
-                    await m.answer("Формат: /dgkey 1 КЛЮЧ | /dgkey del 1 | /dgkey model ИМЯ | /dgkey speed 0.95 | /dgkey clear")
+                    await m.answer("Формат: /dgkey 1 КЛЮЧ | /dgkey budget all 200 | /dgkey del 1 | /dgkey model ИМЯ | /dgkey speed 0.80 | /dgkey clear")
             elif cmd=="/feedback":
                 parts=arg.split()
                 if len(parts)==2 and parts[0]=="resolve" and parts[1].isdigit():
@@ -811,6 +1018,29 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None):
             return
         if cmd=="/help":
             await m.answer(HELP)
+        elif cmd=="/say":
+            if not arg:
+                await m.answer(
+                    "Пример: <code>/say achieve</code> или <code>/say Could you repeat that slowly?</code>",
+                    parse_mode="HTML",
+                )
+            elif not tts or not tts.enabled():
+                await m.answer("Озвучивание Deepgram сейчас не настроено.")
+            else:
+                cleaned=clean_tts_text(arg)
+                if not cleaned:
+                    await m.answer("Пришлите английское слово или предложение (до 200 символов).")
+                else:
+                    token=secrets.token_hex(4)
+                    items=[{"w":cleaned,"ex":""}]
+                    db.save_card_action(
+                        token,uid,cleaned[:80],"say",cleaned[:80],"","",cleaned[:240],
+                        tts_items_json=json.dumps(items,ensure_ascii=False),
+                    )
+                    req_speed=1.00 if tts.speed is None else tts.speed
+                    preview_speed=None if abs(req_speed-1.0)<0.001 else req_speed
+                    markup=_audio_controls_markup(token,items,0,preview_speed,is_example=False)
+                    await send_tts_audio(m,cleaned,reply_markup=markup,speed=req_speed)
         elif cmd=="/vocab":
             content,markup=vocab_view(uid,0)
             await m.answer(content,parse_mode="HTML",reply_markup=markup)
@@ -895,6 +1125,7 @@ async def main():
     bot=Bot(config.token)
     commands=[
         BotCommand(command="start",description="Начать и выбрать уровни"),
+        BotCommand(command="say",description="Озвучить слово или предложение"),
         BotCommand(command="vocab",description="Мой словарь"),
         BotCommand(command="progress",description="Прогресс, достижения и тренировки"),
         BotCommand(command="check",description="Проверить английское предложение"),
@@ -912,6 +1143,8 @@ async def main():
     ]
     try:
         await register_telegram(bot.set_my_commands,commands)
+        await register_telegram(bot.set_my_short_description,short_description=BOT_SHORT_DESCRIPTION)
+        await register_telegram(bot.set_my_description,description=BOT_DESCRIPTION)
         await register_telegram(bot.set_chat_menu_button,menu_button=MenuButtonCommands())
         for admin in config.admins:
             with suppress(TelegramAPIError):

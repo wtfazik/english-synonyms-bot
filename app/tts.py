@@ -92,13 +92,24 @@ def _voice_label(model: str) -> str:
     return model or "Deepgram"
 
 
+VOICE_PRESETS: tuple[str, ...] = (
+    "aura-2-athena-en",
+    "aura-2-thalia-en",
+    "aura-2-arcas-en",
+    "aura-2-draco-en",
+)
+SPEED_PRESETS: tuple[float, ...] = (0.80, 0.90, 1.00)
+DEFAULT_SPEED = 0.80
+
+
 class DeepgramTTS:
     def __init__(self, config, db, client: httpx.AsyncClient | None = None, store_path: str | Path | None = None):
         self._env_keys: tuple[str, ...] = tuple(k for k in (getattr(config, "deepgram_keys", ()) or ()) if k)
         self._env_model: str = getattr(config, "deepgram_model", "aura-2-athena-en") or "aura-2-athena-en"
-        self._env_speed: float | None = getattr(config, "deepgram_speed", None)
+        self._env_speed: float | None = getattr(config, "deepgram_speed", DEFAULT_SPEED)
         self.store_path: Path | None = Path(store_path) if store_path else None
         self._runtime_slots: dict[str, str] = {}
+        self._runtime_budgets: dict[str, float] = {}
         self._runtime_model: str | None = None
         self._runtime_speed_set: bool = False
         self._runtime_speed: float | None = None
@@ -141,6 +152,15 @@ class DeepgramTTS:
                 for slot, val in raw_slots.items()
                 if str(slot) in {"1", "2", "3", "4", "5", "6"} and isinstance(val, str) and _KEY_RE.fullmatch(val.strip())
             }
+        raw_budgets = data.get("budgets")
+        if isinstance(raw_budgets, dict):
+            cleaned_budgets: dict[str, float] = {}
+            for slot, val in raw_budgets.items():
+                if str(slot) not in {"1", "2", "3", "4", "5", "6"}:
+                    continue
+                if isinstance(val, (int, float)) and math.isfinite(val) and 0.0 <= float(val) <= 1_000_000.0:
+                    cleaned_budgets[str(slot)] = round(float(val), 2)
+            self._runtime_budgets = cleaned_budgets
         raw_model = data.get("model")
         if isinstance(raw_model, str) and _MODEL_RE.fullmatch(raw_model.strip().lower()):
             self._runtime_model = raw_model.strip().lower()
@@ -156,13 +176,15 @@ class DeepgramTTS:
     def _save_runtime(self) -> None:
         if not self.store_path:
             return
-        if not self._runtime_slots and self._runtime_model is None and not self._runtime_speed_set:
+        if not self._runtime_slots and not self._runtime_budgets and self._runtime_model is None and not self._runtime_speed_set:
             with suppress(OSError):
                 if self.store_path.exists():
                     self.store_path.unlink()
             return
         self.store_path.parent.mkdir(parents=True, exist_ok=True)
         payload: dict[str, Any] = {"slots": self._runtime_slots}
+        if self._runtime_budgets:
+            payload["budgets"] = self._runtime_budgets
         if self._runtime_model is not None:
             payload["model"] = self._runtime_model
         if self._runtime_speed_set:
@@ -230,8 +252,31 @@ class DeepgramTTS:
             self._rebuild_effective()
         return removed
 
+    def set_runtime_budget(self, target: str, amount: float) -> int:
+        if not math.isfinite(amount) or not 0.0 <= amount <= 1_000_000.0:
+            raise ValueError("Бюджет должен быть числом от 0 до 1 000 000 USD.")
+        rounded = round(float(amount), 2)
+        if target == "all":
+            count = len(self.keys)
+            if count == 0:
+                raise ValueError("Сначала добавьте хотя бы один ключ Deepgram.")
+            for idx in range(1, count + 1):
+                self._runtime_budgets[str(idx)] = rounded
+            self._save_runtime()
+            return count
+        if target not in {"1", "2", "3", "4", "5", "6"}:
+            raise ValueError("Укажите слот 1–6 или all.")
+        self._runtime_budgets[target] = rounded
+        self._save_runtime()
+        return 1
+
+    def clear_runtime_budget(self) -> None:
+        self._runtime_budgets.clear()
+        self._save_runtime()
+
     def clear_runtime(self) -> None:
         self._runtime_slots.clear()
+        self._runtime_budgets.clear()
         self._runtime_model = None
         self._runtime_speed_set = False
         self._runtime_speed = None
@@ -265,6 +310,20 @@ class DeepgramTTS:
         self._save_runtime()
         self._rebuild_effective()
         return self.speed
+
+    def cycle_model(self) -> str:
+        try:
+            idx = VOICE_PRESETS.index(self.model)
+            nxt = VOICE_PRESETS[(idx + 1) % len(VOICE_PRESETS)]
+        except ValueError:
+            nxt = VOICE_PRESETS[0]
+        return self.set_runtime_model(nxt)
+
+    def cycle_speed(self) -> float | None:
+        cur = 1.00 if self.speed is None else self.speed
+        closest = min(range(len(SPEED_PRESETS)), key=lambda i: abs(SPEED_PRESETS[i] - cur))
+        nxt = SPEED_PRESETS[(closest + 1) % len(SPEED_PRESETS)]
+        return self.set_runtime_speed("1.0" if nxt == 1.00 else f"{nxt:.2f}")
 
     def enabled(self) -> bool:
         return bool(self.keys)
@@ -303,13 +362,18 @@ class DeepgramTTS:
         except Exception:
             pass
 
-    async def synthesize(self, text: str, *, slow: bool = False) -> AudioResult:
+    async def synthesize(self, text: str, *, slow: bool = False, speed: float | None = None) -> AudioResult:
         if not self.keys:
             raise TTSError("Deepgram не настроен.")
         cleaned = clean_tts_text(text)
         if not cleaned:
             raise TTSError("Нет английского текста для озвучивания.")
-        target_speed = SLOW_SPEED if slow else self.speed
+        if speed is not None:
+            target_speed = None if abs(float(speed) - 1.0) < 0.001 else round(round(float(speed) * 20) / 20, 2)
+        elif slow:
+            target_speed = SLOW_SPEED
+        else:
+            target_speed = self.speed
         cache_key = audio_cache_key(cleaned, self.model, target_speed)
 
         cached = self.db.get_audio_cache(cache_key) if self.db else None
@@ -548,6 +612,9 @@ class DeepgramTTS:
             slot = idx + 1
             row = by_slot.get(slot, {})
             rem = max(0, int(round(self.key_until.get(idx, 0.0) - now)))
+            est_spent = float(row.get("est_usd") or 0.0)
+            budget = self._runtime_budgets.get(str(slot))
+            est_rem = round(max(0.0, budget - est_spent), 4) if budget is not None else None
             items.append({
                 "slot": slot,
                 "active": idx == self.active_key,
@@ -555,7 +622,9 @@ class DeepgramTTS:
                 "requests": int(row.get("requests") or 0),
                 "chars": int(row.get("chars") or 0),
                 "errors": int(row.get("errors") or 0),
-                "est_usd": float(row.get("est_usd") or 0.0),
+                "est_usd": est_spent,
+                "budget_usd": budget,
+                "est_remaining_usd": est_rem,
             })
         return items
 
@@ -563,6 +632,9 @@ class DeepgramTTS:
         slots = self.key_status()
         usage_rows = self.db.deepgram_usage_rows() if self.db else []
         cache_count, cache_bytes = self.db.audio_cache_stats() if self.db else (0, 0)
+        budget_slots = [s for s in slots if s["budget_usd"] is not None]
+        budget_total = round(sum(s["budget_usd"] for s in budget_slots), 2) if budget_slots else None
+        budget_rem = round(sum(s["est_remaining_usd"] for s in budget_slots), 4) if budget_slots else None
         return {
             "enabled": self.enabled(),
             "source": self.key_source(),
@@ -577,6 +649,8 @@ class DeepgramTTS:
             "cache_hits": sum(int(r.get("cache_hits") or 0) for r in usage_rows),
             "errors": sum(int(r.get("errors") or 0) for r in usage_rows),
             "est_usd": round(sum(float(r.get("est_usd") or 0.0) for r in usage_rows), 6),
+            "budget_total_usd": budget_total,
+            "budget_remaining_usd": budget_rem,
             "failovers": self.stats["failovers"],
             "speed_fallbacks": self.stats["speed_fallbacks"],
             "last_error": self.stats["last_error"],

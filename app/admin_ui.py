@@ -46,6 +46,12 @@ def _key_summary_lines(model):
     return lines
 
 
+def _bar(fraction: float, width: int = 10) -> str:
+    clamped = max(0.0, min(1.0, fraction))
+    filled = int(round(clamped * width))
+    return "█" * filled + "░" * (width - filled)
+
+
 def _deepgram_home_label(tts):
     if not tts or not tts.enabled():
         return "не настроен"
@@ -53,6 +59,8 @@ def _deepgram_home_label(tts):
     bal = tts.cached_balances() if callable(getattr(tts, "cached_balances", None)) else None
     if bal and bal.get("total_usd") is not None:
         return f"{info['keys_ready']}/{info['keys_total']} · ${bal['total_usd']:.2f}"
+    if info.get("budget_remaining_usd") is not None:
+        return f"{info['keys_ready']}/{info['keys_total']} · ~${info['budget_remaining_usd']:.2f}"
     return f"{info['keys_ready']}/{info['keys_total']} · расход ${info['est_usd']:.4f}"
 
 
@@ -386,6 +394,13 @@ def admin_feedback_view(db):
     return InputRichMessage(blocks=blocks), fallback, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _short_voice_name(model: str) -> str:
+    parts = (model or "").split("-")
+    if len(parts) >= 3 and parts[0] == "aura" and parts[1] == "2":
+        return parts[2].title()
+    return short(model or "Deepgram", 14)
+
+
 def admin_deepgram_view(tts, balances=None):
     if not tts or not tts.enabled():
         rich = InputRichMessage(
@@ -411,71 +426,119 @@ def admin_deepgram_view(tts, balances=None):
     info = tts.summary()
     bal_data = balances if balances is not None else tts.cached_balances()
     bal_by_slot = {s["slot"]: s for s in (bal_data or {}).get("slots", [])}
-    table_rows = []
-    fb_lines = ["<b>Deepgram TTS</b>\n"]
-    if bal_data and bal_data.get("total_usd") is not None:
+    pace_label = "1.00×" if info["speed"] is None else f"{info['speed']:.2f}×"
+    cache_kb = info["cache_bytes"] / 1024.0
+    source = info.get("source") or "env"
+    has_api_total = bool(bal_data and bal_data.get("total_usd") is not None)
+    has_budget_total = info.get("budget_remaining_usd") is not None
+    missing_billing = any(
+        "billing:read" in (s.get("error") or "") or "прав" in (s.get("error") or "")
+        for s in (bal_data or {}).get("slots", [])
+    )
+
+    if has_api_total:
         uniq = bal_data.get("unique_projects", 0)
-        summary_line = (
-            f"Баланс (уник. проектов: {uniq}): ${bal_data['total_usd']:.2f} · "
-            f"Лок. расход: ${info['est_usd']:.4f}"
-        )
+        balance_summary = f"${bal_data['total_usd']:.2f} (API, уник. проектов: {uniq})"
+    elif has_budget_total:
+        balance_summary = f"~${info['budget_remaining_usd']:.2f} из ${info['budget_total_usd']:.2f} (оценка)"
+    elif missing_billing:
+        balance_summary = "нет прав billing:read"
     else:
-        summary_line = (
-            f"Баланс API: не получен · Лок. расход: ${info['est_usd']:.4f} ({info['chars']} зн.)"
-        )
-    fb_lines.append(escape(summary_line))
-    fb_lines.append("<pre>")
-    fb_lines.append("Слот  Статус      Баланс              Расход")
+        balance_summary = "не проверен"
+
+    overview_rows = [
+        ("Голос · темп", f"{_short_voice_name(info['model'])} · {pace_label}"),
+        ("Ключи · источник", f"{info['keys_ready']}/{info['keys_total']} готовы · {source}"),
+        ("Баланс", balance_summary),
+        ("Лок. расход", f"${info['est_usd']:.4f} · {info['chars']} зн · {info['requests']} запр."),
+        ("Кэш аудио", f"{info['cache_count']} шт · {cache_kb:.1f} КБ · {info['cache_hits']} хитов"),
+    ]
+
+    table_rows = []
+    bar_lines = []
+    fb_lines = [
+        "<b>Deepgram TTS</b>\n",
+        "<pre>",
+        f"Голос   : {escape(info['model'])} · {pace_label}",
+        f"Ключи   : {info['keys_ready']}/{info['keys_total']} готовы · {escape(source)}",
+        f"Баланс  : {escape(balance_summary)}",
+        f"Расход  : ${info['est_usd']:.4f} ({info['chars']} зн · {info['requests']} запр.)",
+        f"Кэш     : {info['cache_count']} шт · {cache_kb:.1f} КБ · {info['cache_hits']} хитов",
+        "",
+        "Слот  Статус      Баланс              Расход",
+    ]
     for s in info["slots"]:
         state = "активен" if s["active"] else "готов"
         if s["cooldown_s"] > 0:
             state = f"пауза {s['cooldown_s']}с"
         b = bal_by_slot.get(s["slot"])
-        if b is None:
-            bal_text = "—"
-        elif b.get("balance_usd") is not None:
+        if b and b.get("balance_usd") is not None:
             bal_text = f"${b['balance_usd']:.2f}"
+        elif s.get("est_remaining_usd") is not None and s.get("budget_usd"):
+            bal_text = f"~${s['est_remaining_usd']:.2f}"
+            frac = s["est_remaining_usd"] / s["budget_usd"] if s["budget_usd"] > 0 else 0.0
+            bar_lines.append(f"#{s['slot']}  {_bar(frac)}  ~${s['est_remaining_usd']:.2f} / ${s['budget_usd']:.0f}")
+        elif b is None:
+            bal_text = "—"
         else:
             bal_text = short(b.get("error") or "нет данных", 18)
         spend_text = f"{s['requests']} · {s['chars']} зн · ${s['est_usd']:.4f}"
         table_rows.append((f"#{s['slot']}", state, bal_text, spend_text))
         fb_lines.append(f"#{s['slot']:<4} {state:<11} {bal_text:<19} {spend_text}")
+    if bar_lines:
+        fb_lines.append("")
+        fb_lines.extend(bar_lines)
     fb_lines.append("</pre>")
 
-    pace_label = "1.0 (обычная)" if info["speed"] is None else f"{info['speed']:.2f}"
-    cache_kb = info["cache_bytes"] / 1024.0
     last_err = short(info["last_error"] or "нет", 72)
-    source = info.get("source") or "env"
-    details_text = (
-        f"Источник       : {source}\n"
-        f"Модель         : {info['model']}\n"
-        f"Темп / замедл. : {pace_label} / 0.80\n"
-        f"Кэш аудио      : {info['cache_count']} шт ({cache_kb:.1f} КБ)\n"
-        f"Запросы / кэш  : {info['requests']} / {info['cache_hits']} попаданий\n"
-        f"Переключения   : {info['failovers']} · ошибок: {info['errors']}\n"
-        f"Сброс speed    : {info['speed_fallbacks']}\n"
-        f"Последняя ош.  : {last_err}"
-    )
+    details_lines = [
+        f"Модель         : {info['model']}",
+        f"Переключения   : {info['failovers']} · ошибок: {info['errors']}",
+        f"Сброс speed    : {info['speed_fallbacks']}",
+        f"Последняя ош.  : {last_err}",
+        "",
+        "Оценка остатка : /dgkey budget all 200",
+        "Точный $ API   : нужен ключ с ролью Admin/Owner",
+        "Очистить бюджет: /dgkey budget clear",
+    ]
+    details_text = "\n".join(details_lines)
     fb_lines.append(f"<blockquote expandable>{escape(details_text)}</blockquote>")
-    rich = InputRichMessage(
-        blocks=[
-            InputRichBlockSectionHeading(text="Deepgram TTS", size=1),
-            InputRichBlockParagraph(text=summary_line),
-            _table(["Слот", "Статус", "Баланс", "Расход"], table_rows),
-            InputRichBlockDetails(
-                summary="Кэш и параметры",
-                blocks=[InputRichBlockPreformatted(text=details_text, language="text")],
-                is_open=False,
-            ),
-            InputRichBlockFooter(text="Ключи скрыты · оценка Aura-2: $0.030 / 1000 зн."),
-        ]
+
+    blocks = [
+        InputRichBlockSectionHeading(text="Deepgram TTS", size=1),
+        _table(["Параметр", "Значение"], overview_rows),
+        _table(["Слот", "Статус", "Баланс", "Расход"], table_rows),
+    ]
+    if bar_lines:
+        blocks.append(InputRichBlockPreformatted(text="\n".join(bar_lines), language="text"))
+    elif missing_billing and not has_api_total:
+        blocks.append(
+            InputRichBlockParagraph(
+                text="Ключи работают для озвучки, но без billing:read Deepgram скрывает остаток $. Для оценки укажите стартовый бюджет: /dgkey budget all 200"
+            )
+        )
+    blocks.append(
+        InputRichBlockDetails(
+            summary="Настройка и диагностика",
+            blocks=[InputRichBlockPreformatted(text=details_text, language="text")],
+            is_open=False,
+        )
     )
+    blocks.append(InputRichBlockFooter(text="Ключи скрыты · оценка Aura-2: $0.030 / 1000 зн."))
+
     markup = InlineKeyboardMarkup(
         inline_keyboard=[
             [
+                InlineKeyboardButton(text="Тест звука", callback_data="adm:dg:test", style="success"),
                 InlineKeyboardButton(text="Обновить баланс", callback_data="adm:dg:refresh", style="primary"),
+            ],
+            [
+                InlineKeyboardButton(text=f"Темп: {pace_label}", callback_data="adm:dg:speed"),
+                InlineKeyboardButton(text=f"Голос: {_short_voice_name(info['model'])}", callback_data="adm:dg:voice"),
+            ],
+            [
                 InlineKeyboardButton(text="Назад", callback_data="adm:home"),
-            ]
+            ],
         ]
     )
-    return rich, "\n".join(fb_lines), markup
+    return InputRichMessage(blocks=blocks), "\n".join(fb_lines), markup

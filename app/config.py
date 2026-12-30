@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from dotenv import load_dotenv
 
 DEFAULT_DEEPGRAM_MODEL = "aura-2-athena-en"
+DEFAULT_DEEPGRAM_SPEED = 0.80
 _MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
 
 @dataclass(frozen=True)
@@ -21,7 +22,7 @@ class Config:
     fallback_models: tuple[str,...] = ()
     deepgram_keys: tuple[str,...] = ()
     deepgram_model: str = DEFAULT_DEEPGRAM_MODEL
-    deepgram_speed: float | None = None
+    deepgram_speed: float | None = DEFAULT_DEEPGRAM_SPEED
 
 def _load_key_slots(prefix: str, legacy_var: str, active_var: str) -> tuple[str,...]:
     active_key = int(os.getenv(active_var,"1"))
@@ -50,9 +51,12 @@ def load_config():
         deepgram_model=(os.getenv("DEEPGRAM_MODEL","").strip().lower() or DEFAULT_DEEPGRAM_MODEL)
         if not _MODEL_RE.fullmatch(deepgram_model):
             raise ValueError()
-        raw_speed=os.getenv("DEEPGRAM_SPEED","").strip()
-        deepgram_speed=None
-        if raw_speed:
+        raw_speed=os.getenv("DEEPGRAM_SPEED","").strip().lower()
+        if not raw_speed:
+            deepgram_speed=DEFAULT_DEEPGRAM_SPEED
+        elif raw_speed in ("default","normal","auto","1","1.0","1.00"):
+            deepgram_speed=None
+        else:
             parsed_speed=float(raw_speed)
             if not math.isfinite(parsed_speed) or not 0.7 <= parsed_speed <= 1.5:
                 raise ValueError()

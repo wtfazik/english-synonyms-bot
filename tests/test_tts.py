@@ -31,7 +31,7 @@ CFG_TTS = Config(
     (),
     FAKE_KEYS,
     "aura-2-athena-en",
-    None,
+    0.80,
 )
 CARD_JSON = json.dumps({
     "type": "card",
@@ -108,6 +108,13 @@ class DeepgramConfigTests(unittest.TestCase):
         self.assertEqual(cfg.deepgram_keys, ("dg_k2", "dg_k3", "dg_k1"))
         self.assertEqual(cfg.deepgram_model, "aura-2-thalia-en")
         self.assertEqual(cfg.deepgram_speed, 0.95)
+
+    def test_load_config_default_speed_is_080_and_normal_maps_none(self):
+        env = {"TELEGRAM_BOT_TOKEN": "123:FAKE", "ADMIN_IDS": "1"}
+        with patch.dict(os.environ, env, clear=True), patch("app.config.load_dotenv"):
+            self.assertEqual(load_config().deepgram_speed, 0.80)
+        with patch.dict(os.environ, {**env, "DEEPGRAM_SPEED": "default"}, clear=True), patch("app.config.load_dotenv"):
+            self.assertIsNone(load_config().deepgram_speed)
 
     def test_load_config_rejects_invalid_speed(self):
         env = {
@@ -292,9 +299,11 @@ class DeepgramTTSTests(unittest.IsolatedAsyncioTestCase):
 
             await press(aud_btn.callback_data)
             first_audio = [m for m in bot.sent if type(m).__name__ == "SendAudio"][-1]
-            slow_btn = first_audio.reply_markup.inline_keyboard[0][0]
-            self.assertTrue(slow_btn.callback_data.startswith("auds:"))
-            self.assertEqual(speak_speeds, [None])
+            aud_buttons = [b for row in first_audio.reply_markup.inline_keyboard for b in row]
+            normal_btn = next(b for b in aud_buttons if "1.0×" in b.text)
+            ex_btn = next(b for b in aud_buttons if "Пример" in b.text)
+            other_word_btn = next(b for b in aud_buttons if b.text == "objective")
+            self.assertEqual(speak_speeds, ["0.80"])
 
             # Second tap reuses cached telegram_file_id (str), zero extra HTTP call.
             await press(aud_btn.callback_data)
@@ -302,9 +311,23 @@ class DeepgramTTSTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(second_audio.audio, str)
             self.assertEqual(len(speak_speeds), 1)
 
-            # Tapping slow button calls Deepgram with speed=0.80.
-            await press(slow_btn.callback_data)
-            self.assertEqual(speak_speeds, [None, "0.80"])
+            # Tapping 1.0x button calls Deepgram with no speed param (native 1.0x).
+            await press(normal_btn.callback_data)
+            self.assertEqual(speak_speeds, ["0.80", None])
+
+            # Tapping example and second word buttons synthesize them cleanly.
+            await press(ex_btn.callback_data)
+            ex_audio = [m for m in bot.sent if type(m).__name__ == "SendAudio"][-1]
+            self.assertEqual(ex_audio.title, "My goal is simple.")
+            await press(other_word_btn.callback_data)
+            word2_audio = [m for m in bot.sent if type(m).__name__ == "SendAudio"][-1]
+            self.assertEqual(word2_audio.title, "objective")
+
+            # Custom /say sentence works with toggle button underneath.
+            await send("/say Could you repeat that slowly?")
+            say_audio = [m for m in bot.sent if type(m).__name__ == "SendAudio"][-1]
+            self.assertEqual(say_audio.title, "Could you repeat that slowly?")
+            self.assertIn("1.0×", say_audio.reply_markup.inline_keyboard[0][0].text)
 
             # Non-admin blocked from adm:dg.
             self.db.update(2, allowed=1)
@@ -314,7 +337,7 @@ class DeepgramTTSTests(unittest.IsolatedAsyncioTestCase):
                 for m in bot.sent
             ))
 
-            # Admin opens /admin -> Deepgram panel; no secret keys leaked.
+            # Admin opens /admin -> Deepgram panel, cycles voice & speed, runs test audio; no secret keys leaked.
             await press("adm:dg:refresh", uid=1)
             edit = [m for m in bot.sent if type(m).__name__ == "EditMessageText"][-1]
             payload = edit.rich_message.model_dump_json() if edit.rich_message else edit.text
@@ -322,6 +345,14 @@ class DeepgramTTSTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("aura-2-athena-en", payload)
             for secret in FAKE_KEYS:
                 self.assertNotIn(secret, payload)
+
+            await press("adm:dg:voice", uid=1)
+            self.assertEqual(tts.model, "aura-2-thalia-en")
+            await press("adm:dg:speed", uid=1)
+            self.assertEqual(tts.speed, 0.90)
+            before_audio = sum(1 for m in bot.sent if type(m).__name__ == "SendAudio")
+            await press("adm:dg:test", uid=1)
+            self.assertEqual(sum(1 for m in bot.sent if type(m).__name__ == "SendAudio"), before_audio + 1)
         finally:
             await bot.session.close()
             await client.aclose()
@@ -426,20 +457,100 @@ class DeepgramTTSTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("199.00", reply3)
                 self.assertNotIn(rt_key3, reply3)
 
-                # Model & speed update + persistence across fresh DeepgramTTS instance.
+                # Model & speed update + budget persistence across fresh DeepgramTTS instance.
                 await send("/dgkey model aura-2-thalia-en", uid=1, msg_id=4)
                 await send("/dgkey speed 0.93", uid=1, msg_id=5)
+                await send("/dgkey budget all 200", uid=1, msg_id=6)
                 reloaded = DeepgramTTS(CFG_NO_TTS, self.db, client=client, store_path=store)
                 self.assertEqual(reloaded.keys, (rt_key1, rt_key3))
                 self.assertEqual(reloaded.model, "aura-2-thalia-en")
                 self.assertEqual(reloaded.speed, 0.95)
+                self.assertEqual(reloaded.summary()["budget_total_usd"], 400.0)
+
+                # Verify budget bars render cleanly when billing:read is unavailable.
+                no_billing = {"updated_at": 1.0, "slots": [{"slot": 1, "balance_usd": None, "project_name": "", "error": "нет прав billing:read"}], "total_usd": None, "unique_projects": 0, "known_slots": 0}
+                rich, fb, _ = admin_deepgram_view(reloaded, no_billing)
+                self.assertIn("█", fb)
+                self.assertIn("~$200.00", fb)
+                self.assertIn("оценка", rich.model_dump_json())
 
                 # Delete one slot and clear all.
-                await send("/dgkey del 1", uid=1, msg_id=6)
+                await send("/dgkey del 1", uid=1, msg_id=7)
                 self.assertEqual(tts.keys, (rt_key3,))
-                await send("/dgkey clear", uid=1, msg_id=7)
+                await send("/dgkey budget clear", uid=1, msg_id=8)
+                self.assertIsNone(tts.summary()["budget_total_usd"])
+                await send("/dgkey clear", uid=1, msg_id=9)
                 self.assertFalse(tts.enabled())
                 self.assertFalse(store.exists())
             finally:
                 await bot.session.close()
                 await client.aclose()
+
+    async def test_access_notifications_and_descriptions(self):
+        from app.bot import BOT_DESCRIPTION, BOT_SHORT_DESCRIPTION
+
+        self.assertLessEqual(len(BOT_SHORT_DESCRIPTION), 120)
+        self.assertLessEqual(len(BOT_DESCRIPTION), 512)
+
+        bot = AudioRecordingBot()
+        model = AsyncMock()
+        dp = build_dispatcher(self.db, model, CFG_NO_TTS, tts=None)
+        applicant = User(id=42, is_bot=False, first_name="Ali", last_name="Karimov", username="ali_dev")
+        try:
+            # Unauthorized /start shows clear invite message + request & copy ID buttons.
+            await dp.feed_update(bot, Update(
+                update_id=1,
+                message=Message(
+                    message_id=1,
+                    date=datetime.now(timezone.utc),
+                    chat=Chat(id=42, type="private"),
+                    from_user=applicant,
+                    text="/start",
+                ),
+            ))
+            start_msg = [m for m in bot.sent if type(m).__name__ == "SendMessage" and m.chat_id == 42][-1]
+            self.assertIn("Доступ по приглашению", start_msg.text)
+            start_btns = [b for row in start_msg.reply_markup.inline_keyboard for b in row]
+            self.assertTrue(any(b.callback_data == "request" for b in start_btns))
+            self.assertTrue(any(b.copy_text and b.copy_text.text == "42" for b in start_btns))
+
+            # Applicant sends request -> admin receives clickable name, @username, ID, inline approve/reject.
+            await dp.feed_update(bot, Update(
+                update_id=2,
+                callback_query=CallbackQuery(
+                    id="cb_req",
+                    from_user=applicant,
+                    chat_instance="ci",
+                    message=Message(message_id=2, date=datetime.now(timezone.utc), chat=Chat(id=42, type="private"), text="x"),
+                    data="request",
+                ),
+            ))
+            admin_notice = [m for m in bot.sent if type(m).__name__ == "SendMessage" and m.chat_id == 1][-1]
+            self.assertIn("Ali Karimov", admin_notice.text)
+            self.assertIn("@ali_dev", admin_notice.text)
+            self.assertIn("tg://user?id=42", admin_notice.text)
+            admin_btns = [b for row in admin_notice.reply_markup.inline_keyboard for b in row]
+            self.assertTrue(any(b.callback_data == "adm:allow:42" for b in admin_btns))
+            self.assertTrue(any(b.callback_data == "adm:revoke:42" for b in admin_btns))
+            user_ack = [m for m in bot.sent if type(m).__name__ == "SendMessage" and m.chat_id == 42][-1]
+            self.assertIn("Заявка отправлена", user_ack.text)
+
+            # Admin approves -> user receives onboarding welcome WITH level picker keyboard.
+            await dp.feed_update(bot, Update(
+                update_id=3,
+                callback_query=CallbackQuery(
+                    id="cb_ok",
+                    from_user=User(id=1, is_bot=False, first_name="Admin"),
+                    chat_instance="ci",
+                    message=Message(message_id=3, date=datetime.now(timezone.utc), chat=Chat(id=1, type="private"), text="req"),
+                    data="adm:allow:42",
+                ),
+            ))
+            self.assertTrue(self.db.user(42)["allowed"])
+            welcome = [m for m in bot.sent if type(m).__name__ == "SendMessage" and m.chat_id == 42][-1]
+            self.assertIn("Доступ открыт", welcome.text)
+            self.assertIn("/say", welcome.text)
+            self.assertIsNotNone(welcome.reply_markup)
+            self.assertTrue(any(b.callback_data == "lv:B1" for row in welcome.reply_markup.inline_keyboard for b in row))
+        finally:
+            await bot.session.close()

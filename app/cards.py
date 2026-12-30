@@ -1,5 +1,6 @@
 """Shared helpers for card interactions, quizzes, streaks, and modern Telegram buttons."""
 
+import json
 import random
 import re
 import secrets
@@ -224,6 +225,11 @@ def prepare_card_interaction(
     audio_url = meta.get("audio_url") or ""
     example_word = meta.get("example_word") or ""
     snippet = f"{main.sense} | " + ", ".join(f"{w.en} ({verified.get(w.en.casefold()) or w.cefr})" for w in visible[:5])
+    tts_items = [
+        {"w": w.en[:80], "ex": (w.example.en or "")[:200]}
+        for w in visible[:5]
+        if w.en and re.search(r"[A-Za-z]", w.en)
+    ]
     action_token = secrets.token_hex(4)
     db.save_card_action(
         action_token,
@@ -236,6 +242,7 @@ def prepare_card_interaction(
         snippet,
         audio_url=audio_url,
         example_word=example_word,
+        tts_items_json=json.dumps(tts_items, ensure_ascii=False),
     )
     if reported:
         db.mark_feedback_reported(action_token)

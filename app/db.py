@@ -72,6 +72,9 @@ class DB:
         if "example_word" not in action_cols:
             self.conn.execute("ALTER TABLE card_actions ADD COLUMN example_word TEXT DEFAULT ''")
             self.conn.commit()
+        if "tts_items_json" not in action_cols:
+            self.conn.execute("ALTER TABLE card_actions ADD COLUMN tts_items_json TEXT DEFAULT ''")
+            self.conn.commit()
         for uid in admins:
             self.user(uid)
             self.update(uid,allowed=1)
@@ -138,12 +141,12 @@ class DB:
     def delete_quiz(self,token):
         self.conn.execute("DELETE FROM quizzes WHERE token=?",(token,))
         self.conn.commit()
-    def save_card_action(self,token,uid,word,sense,top_en,top_tr,cefr,snippet,now=None,max_rows=500,audio_url="",example_word=""):
+    def save_card_action(self,token,uid,word,sense,top_en,top_tr,cefr,snippet,now=None,max_rows=500,audio_url="",example_word="",tts_items_json=""):
         ts=time.time() if now is None else now
         with self.conn:
             self.conn.execute(
-                "INSERT OR REPLACE INTO card_actions(token,user_id,word,sense,top_en,top_tr,cefr,snippet,reported,created_at,audio_url,example_word) VALUES (?,?,?,?,?,?,?,?,0,?,?,?)",
-                (token,uid,word,sense,top_en,top_tr,cefr,snippet[:400],ts,audio_url[:400],example_word[:80]))
+                "INSERT OR REPLACE INTO card_actions(token,user_id,word,sense,top_en,top_tr,cefr,snippet,reported,created_at,audio_url,example_word,tts_items_json) VALUES (?,?,?,?,?,?,?,?,0,?,?,?,?)",
+                (token,uid,word,sense,top_en,top_tr,cefr,snippet[:400],ts,audio_url[:400],example_word[:80],tts_items_json[:2400]))
             self.conn.execute(
                 "DELETE FROM card_actions WHERE token NOT IN (SELECT token FROM card_actions ORDER BY created_at DESC LIMIT ?)",
                 (max_rows,))
