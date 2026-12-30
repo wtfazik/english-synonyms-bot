@@ -445,8 +445,9 @@ class DeepgramTTSTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(any(type(m).__name__ == "DeleteMessage" and m.message_id == 2 for m in bot.sent))
                 self.assertTrue(tts.enabled())
                 self.assertEqual(tts.key_source(), "runtime")
-                mode = stat.S_IMODE(store.stat().st_mode)
-                self.assertEqual(mode, 0o600)
+                if os.name == "posix":
+                    mode = stat.S_IMODE(store.stat().st_mode)
+                    self.assertEqual(mode, 0o600)
                 reply1 = [m for m in bot.sent if type(m).__name__ == "SendMessage"][-1].text
                 self.assertIn("180.00", reply1)
                 self.assertNotIn(rt_key1, reply1)
@@ -554,3 +555,19 @@ class DeepgramTTSTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any(b.callback_data == "lv:B1" for row in welcome.reply_markup.inline_keyboard for b in row))
         finally:
             await bot.session.close()
+
+    async def test_register_telegram_never_blocks_startup(self):
+        from aiogram.exceptions import TelegramRetryAfter
+        from aiogram.methods import SetMyDescription
+        from app.bot import register_telegram
+
+        method = SetMyDescription(description="x")
+
+        async def bad_req(**_kwargs):
+            raise TelegramBadRequest(method=method, message="description rejected")
+
+        async def long_wait(**_kwargs):
+            raise TelegramRetryAfter(method=method, message="flood", retry_after=120)
+
+        self.assertIsNone(await register_telegram(bad_req, description="x"))
+        self.assertIsNone(await register_telegram(long_wait, description="x"))

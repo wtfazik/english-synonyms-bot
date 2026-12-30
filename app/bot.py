@@ -170,14 +170,24 @@ async def safe_react(message,emoji):
             message.chat.id,message.message_id,[ReactionTypeEmoji(emoji=emoji)])
 
 async def register_telegram(call,*args,**kwargs):
+    label=getattr(call,"__name__","telegram_call")
     for attempt in range(3):
         try:
             return await call(*args,**kwargs)
-        except (TelegramNetworkError,TelegramRetryAfter) as error:
+        except TelegramRetryAfter as error:
+            wait=getattr(error,"retry_after",2**attempt)
+            if attempt==2 or wait>10:
+                logging.warning("Telegram setup rate-limited (%s); polling will continue",label)
+                return None
+            await asyncio.sleep(max(1,min(wait,10)))
+        except TelegramNetworkError:
             if attempt==2:
-                logging.warning("Telegram menu setup unavailable; polling will continue")
-                return
-            await asyncio.sleep(min(getattr(error,"retry_after",2**attempt),30))
+                logging.warning("Telegram setup unavailable (%s); polling will continue",label)
+                return None
+            await asyncio.sleep(min(2**attempt,5))
+        except TelegramAPIError as error:
+            logging.warning("Telegram setup failed (%s): %s; polling will continue",label,type(error).__name__)
+            return None
 
 def build_dispatcher(db,model,config,lexicon=None,tts=None):
     dp=Dispatcher()
