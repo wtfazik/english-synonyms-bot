@@ -32,15 +32,26 @@ from .llm import Gemini, ModelError, effective_level
 from .schema import Card, Collection, Clarification
 from .render import render_result, pack_messages, short
 from .cards import fetch_card_cached, prepare_card_interaction, update_card_markup, user_today, vocab_markup
-from .lexicon import Lexicon, is_safe_audio_url
+from .lexicon import Lexicon, frequency_label, is_safe_audio_url
 from .mw import MerriamWebster
 from .pronunciation import render_score_bar, score_pronunciation
 from .tts import DeepgramTTS, TTSError, clean_tts_text
 from .ui_transport import edit_rich, send_rich
+from .help_ui import (
+    ACCESS_CLOSED_TEXT,
+    APPROVED_WELCOME,
+    BOT_DESCRIPTION,
+    BOT_SHORT_DESCRIPTION,
+    HELP as HELP,
+    help_home_view,
+    help_section_view,
+)
 from .admin_ui import (
+    admin_cache_view,
     admin_deepgram_view,
     admin_feedback_view,
     admin_home_view,
+    admin_mw_view,
     admin_requests_view,
     admin_stats_view,
     admin_user_detail_view,
@@ -50,51 +61,6 @@ from .progress import badges_view, flashcard_view, progress_home_view, vocab_qui
 from .scheduler import run_scheduler
 from .backup import run_backups
 
-BOT_SHORT_DESCRIPTION="Английские синонимы по уровням CEFR, примеры, озвучка Deepgram, словарь и ежедневные карточки."
-BOT_DESCRIPTION=(
-    "Помогает подбирать точные английские синонимы вместо заучивания одного слова.\n\n"
-    "Что внутри:\n"
-    "• Карточки по выбранным уровням (A1–C2) с контекстом и примерами\n"
-    "• Озвучка слов и фраз (спокойный темп 0.8× и обычный 1.0×)\n"
-    "• Личный словарь, мини-квизы и ежедневная рассылка\n"
-    "• Проверка английских предложений через /check\n\n"
-    "Доступ закрытый (до 7 человек). Нажмите «Начать», чтобы подать заявку."
-)
-APPROVED_WELCOME=(
-    "<b>Доступ открыт</b>\n\n"
-    "Добро пожаловать! Сначала выберите один или несколько уровней (например, B1 и B2), "
-    "а потом просто пришлите любое русское или английское слово.\n\n"
-    "Полезные команды:\n"
-    "• /say фраза — озвучить любое слово или предложение\n"
-    "• /practice фраза — тренировка произношения (оценка 0–100)\n"
-    "• /define слово — словарь и тезаурус\n"
-    "• /vocab — личный словарь\n"
-    "• /progress — прогресс и квизы\n"
-    "• /check фраза — проверка английского текста"
-)
-
-HELP="""📚 Пришлите русское или английское слово.
-Пояснения и уровни созданы моделью, возможны ошибки (часть уровней сверяется с CEFR-J).
-Слова и ваши учебные настройки обрабатываются Gemini от Google.
-
-/say фраза — озвучить любое слово или предложение
-/practice фраза — тренировка произношения (оценка 0–100)
-/define слово — словарь (Merriam-Webster / FreeDictionary)
-/vocab — мой словарь (сохранённые слова)
-/progress — мой прогресс, достижения и тренировки
-/check фраза — проверка английского текста (LanguageTool)
-/settings — настройки
-/levels — выбрать уровни
-/timezone Asia/Tashkent — часовой пояс
-/time 09:00 — время по вашему поясу
-/level B1 — A1–C2 или mixed
-/topics работа, путешествия — темы
-/translation full — full / short / none
-/count 3 — от 1 до 5 слов в день
-/daily on — включить, /daily off — выключить
-/id — ваш Telegram ID
-/help — помощь
-/admin — команды администратора"""
 LEVELS=("A1","A2","B1","B2","C1","C2")
 VOCAB_PAGE_SIZE=8
 REPAIR_HINT=("Предыдущая карточка была отмечена учеником как ошибочная. Перепроверь основной смысл, "
@@ -203,14 +169,15 @@ async def register_telegram(call,*args,**kwargs):
 def _format_pronunciation_report(target_text, report, ipa=""):
     score=report["score"]
     bar=render_score_bar(score,width=10)
-    header=f"<b>Оценка произношения · {score}/100</b> — {escape(report['grade'])}"
+    icon="🔥" if score>=90 else ("👍" if score>=75 else ("🤏" if score>=55 else "🔁"))
+    header=f"{icon} <b>Оценка произношения · {score}/100</b> — {escape(report['grade'])}"
     lines=[header,f"<code>{bar}</code>  {score}%"]
-    target_line=f"Эталон: <b>{escape(short(target_text,160))}</b>"
+    target_line=f"🎯 Эталон: <b>{escape(short(target_text,160))}</b>"
     if ipa:
         target_line+=f" · <code>{escape(ipa)}</code>"
     lines.append(target_line)
     if report["transcript"]:
-        lines.append(f"Услышано: <i>{escape(short(report['transcript'],180))}</i>")
+        lines.append(f"👂 Услышано: <i>{escape(short(report['transcript'],180))}</i>")
     word_rows=[]
     for item in report["words"][:12]:
         st=item["status"]
@@ -225,9 +192,9 @@ def _format_pronunciation_report(target_text, report, ipa=""):
     if word_rows:
         lines.append("<pre>"+escape("\n".join(word_rows))+"</pre>")
     if report.get("pace_note"):
-        lines.append(f"Темп: {escape(report['pace_note'])}")
+        lines.append(f"⏱ Темп: {escape(report['pace_note'])}")
     if report.get("tips"):
-        lines.append("<b>Советы</b>\n"+"\n".join(f"• {escape(t)}" for t in report["tips"]))
+        lines.append("💡 <b>Советы</b>\n"+"\n".join(f"• {escape(t)}" for t in report["tips"]))
     lines.append("<i>Оценка разборчивости и совпадения по Deepgram Nova-3 (не фонематический экзамен как ELSA).</i>")
     return "\n\n".join(lines)
 
@@ -236,15 +203,30 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
     request_locks={}
     pending={}
     last={}
+    @dp.error()
+    async def on_error(event):
+        logging.warning("Unhandled bot error: %s",type(event.exception).__name__)
+        update=getattr(event,"update",None)
+        if update is None:
+            return True
+        if getattr(update,"callback_query",None) is not None:
+            await safe_answer(update.callback_query,"⚠️ Временная ошибка. Попробуйте ещё раз.")
+        elif getattr(update,"message",None) is not None and update.message.chat.type=="private":
+            with suppress(TelegramAPIError):
+                await update.message.answer("⚠️ Произошла временная ошибка. Попробуйте ещё раз.")
+        return True
     def access(uid):
         return db.user(uid)["allowed"]==1
     def settings_text(u):
         levels=", ".join(selected_levels(u)) or "не выбраны"
-        return (f"⚙️ Рассылка {'включена' if u['daily'] else 'выключена'}\n"
-            f"Часовой пояс — {u['timezone'] or 'укажите через /timezone или кнопкой'}\n"
-            f"Время — {u['send_time']} · слов — {u['word_count']}\n"
-            f"Выбранные уровни — {levels}\nТемы — {u['topics']}\nПеревод — {u['translation']}\n"
-            "Нажмите несколько уровней. Бот покажет только их. Без часового пояса рассылка не начнётся.")
+        return (f"⚙️ <b>Настройки</b>\n"
+            f"📬 Рассылка: {'включена' if u['daily'] else 'выключена'}\n"
+            f"🕒 Часовой пояс: {u['timezone'] or 'укажите через /timezone или кнопкой'}\n"
+            f"⏰ Время: {u['send_time']} · слов в день: {u['word_count']}\n"
+            f"🎯 Уровни: {levels}\n"
+            f"🏷 Темы: {u['topics']}\n"
+            f"🌐 Перевод: {u['translation']}\n\n"
+            "Выберите один или несколько уровней — бот покажет только их. Без часового пояса рассылка не начнётся.")
     def vocab_view(uid,offset=0):
         total=db.vocab_count(uid)
         if total==0:
@@ -281,16 +263,16 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
         return True
     async def settings(message,uid):
         u=db.user(uid)
-        await message.answer(settings_text(u),reply_markup=keyboard(u))
+        await message.answer(settings_text(u),parse_mode="HTML",reply_markup=keyboard(u))
     async def generate(message,uid,word,sense=None):
         if not access(uid):
-            await message.answer("Доступ закрыт. Отправьте /start.")
+            await message.answer("🔒 Доступ закрыт. Отправьте /start.")
             return
         if not selected_levels(db.user(uid)):
-            await message.answer("Сначала выберите уровни через /levels.",reply_markup=keyboard(db.user(uid)))
+            await message.answer("🎯 Сначала выберите уровни через /levels.",reply_markup=keyboard(db.user(uid)))
             return
         if pending.get(uid,0)>=3:
-            await message.answer("У вас уже три запроса в очереди. Дождитесь карточек.")
+            await message.answer("⏳ У вас уже три запроса в очереди. Дождитесь карточек.")
             return
         pending[uid]=pending.get(uid,0)+1
         try:
@@ -339,7 +321,7 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
     @dp.message(Command("id"))
     async def identity(m:Message):
         if m.chat.type=="private":
-            await m.answer(f"Ваш Telegram ID — {m.from_user.id}")
+            await m.answer(f"🆔 Ваш Telegram ID — <code>{m.from_user.id}</code>",parse_mode="HTML")
     async def send_tts_audio(target_msg,text_to_speak,*,reply_markup=None,slow=False,speed=None,audio_url=""):
         try:
             result=await tts.synthesize(text_to_speak,slow=slow,speed=speed)
@@ -372,13 +354,13 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
         except TTSError as exc:
             if is_safe_audio_url(audio_url):
                 link_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                    InlineKeyboardButton(text="Открыть запись словаря",url=audio_url)]])
+                    InlineKeyboardButton(text="🔗 Открыть запись словаря",url=audio_url)]])
                 await target_msg.answer(str(exc),reply_markup=link_markup)
             else:
                 await target_msg.answer(str(exc))
             return None
         except TelegramAPIError:
-            await target_msg.answer("Не удалось отправить аудио в Telegram. Попробуйте ещё раз.")
+            await target_msg.answer("⚠️ Не удалось отправить аудио в Telegram. Попробуйте ещё раз.")
             return None
     async def start_practice(target_msg,uid,target_text,source_token=""):
         cleaned=clean_tts_text(target_text)
@@ -386,7 +368,8 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
             await target_msg.answer("Нужно английское слово или фраза (до 200 символов).")
             return
         if not tts or not tts.enabled():
-            await target_msg.answer("Для оценки произношения сначала подключите Deepgram (/dgkey).")
+            hint=" Подключите Deepgram через /dgkey." if uid in config.admins else " Попробуйте позже."
+            await target_msg.answer(f"🎤 Оценка произношения сейчас не настроена.{hint}")
             return
         ipa=""
         if lexicon and " " not in cleaned:
@@ -403,13 +386,13 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
         markup=InlineKeyboardMarkup(inline_keyboard=[
             [
                 InlineKeyboardButton(text="🔊 Эталон 0.8×",callback_data=f"audw:{source_token}:0:slow",style="primary"),
-                InlineKeyboardButton(text="Отмена",callback_data="praccancel"),
+                InlineKeyboardButton(text="✖ Отмена",callback_data="praccancel"),
             ]
         ])
         await target_msg.answer(
-            "<b>Тренировка произношения</b>\n\n"
+            "🎤 <b>Тренировка произношения</b>\n\n"
             f"Произнесите: <b>{escape(cleaned)}</b>{ipa_line}\n\n"
-            "Отправьте голосовое сообщение (1–15 сек) — оценю разборчивость и совпадение по шкале 0–100.",
+            "Отправьте голосовое сообщение (<b>1–20 сек</b>) — оценю разборчивость и совпадение по шкале 0–100.",
             parse_mode="HTML",
             reply_markup=markup,
         )
@@ -422,19 +405,15 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
             if not selected_levels(db.user(uid)):
                 await m.answer(APPROVED_WELCOME,parse_mode="HTML",reply_markup=keyboard(db.user(uid)))
             else:
-                await m.answer("👋 Пришлите русское или английское слово. /help покажет команды.")
+                await m.answer("👋 Пришлите русское или английское слово. /help покажет все возможности.")
                 await settings(m,uid)
         else:
             markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="Запросить доступ",callback_data="request",style="primary")],
-                [InlineKeyboardButton(text="Скопировать ID",copy_text=CopyTextButton(text=str(uid)))],
+                [InlineKeyboardButton(text="📨 Запросить доступ",callback_data="request",style="primary")],
+                [InlineKeyboardButton(text="📋 Скопировать ID",copy_text=CopyTextButton(text=str(uid)))],
             ])
             await m.answer(
-                "<b>Доступ по приглашению</b>\n\n"
-                "Этот бот работает для небольшой группы (до 7 человек). "
-                "Нажмите кнопку ниже — заявка сразу уйдёт администратору, "
-                "а когда доступ откроют, сюда придёт уведомление.\n\n"
-                f"Ваш Telegram ID: <code>{uid}</code>",
+                ACCESS_CLOSED_TEXT.format(uid=uid),
                 parse_mode="HTML",
                 reply_markup=markup,
             )
@@ -468,11 +447,40 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
             action_name=parts[1] if len(parts)>=2 else "home"
             if action_name=="home":
                 await safe_answer(q)
-                rich,fb_html,markup=admin_home_view(db,model,config,lexicon,tts=tts)
+                rich,fb_html,markup=admin_home_view(db,model,config,lexicon,tts=tts,mw=mw)
                 await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif action_name=="stats":
                 await safe_answer(q)
-                rich,fb_html,markup=admin_stats_view(db,model,config,lexicon,tts=tts)
+                rich,fb_html,markup=admin_stats_view(db,model,config,lexicon,tts=tts,mw=mw,today_iso=user_today(db.user(uid)))
+                await edit_rich(q.message,rich,fb_html,reply_markup=markup)
+            elif action_name=="mw":
+                sub_op=parts[2] if len(parts)>=3 else ""
+                if sub_op=="test" and mw and mw.enabled():
+                    await safe_answer(q,"Проверяю ключи Merriam-Webster…")
+                    probe_res=await mw.probe()
+                else:
+                    await safe_answer(q)
+                    probe_res=None
+                rich,fb_html,markup=admin_mw_view(mw,probe_result=probe_res)
+                await edit_rich(q.message,rich,fb_html,reply_markup=markup)
+            elif action_name=="cache":
+                sub_op=parts[2] if len(parts)>=3 else ""
+                notice=""
+                if sub_op=="cards":
+                    removed=db.clear_card_cache()
+                    notice=f"🧹 Кэш карточек очищен: удалено {removed} шт."
+                    await safe_answer(q,f"Удалено: {removed}")
+                elif sub_op=="lex":
+                    removed=db.clear_lexical_cache()
+                    notice=f"🧹 Кэш словарей очищен: удалено {removed} шт."
+                    await safe_answer(q,f"Удалено: {removed}")
+                elif sub_op=="clean":
+                    removed=db.cleanup_expired_sessions()
+                    notice=f"🧹 Устаревшие записи удалены: {removed} шт."
+                    await safe_answer(q,f"Очищено: {removed}")
+                else:
+                    await safe_answer(q)
+                rich,fb_html,markup=admin_cache_view(db,notice=notice)
                 await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif action_name=="dg":
                 sub_op=parts[2] if len(parts)>=3 else ""
@@ -514,21 +522,47 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                 rich,fb_html,markup=admin_feedback_view(db)
                 await edit_rich(q.message,rich,fb_html,reply_markup=markup)
             elif action_name=="health":
-                await safe_answer(q,"Проверяю Gemini…")
-                try:
-                    names=await model.models()
-                    fallbacks=model.fallback_models() if callable(getattr(model,"fallback_models",None)) else ()
-                    fb_str=", ".join(fallbacks) if fallbacks else "не найдены"
-                    status_text=(f"<b>Проверка API</b>\n\n"
-                                 f"Gemini отвечает.\n"
-                                 f"Основная: <code>{escape(config.model)}</code> ({'в списке' if config.model in names else 'нет в списке'})\n"
-                                 f"Резерв: <code>{escape(fb_str)}</code>\n"
-                                 "<i>Не проверяет дневную квоту.</i>")
-                except ModelError as exc:
-                    status_text=f"<b>Проверка API</b>\n\n{escape(str(exc))}"
+                await safe_answer(q,"Проверяю все API…")
+                lines=["🩺 <b>Проверка API и базы</b>"]
+                async def _check_gemini():
+                    try:
+                        names=await model.models()
+                        fallbacks=model.fallback_models() if callable(getattr(model,"fallback_models",None)) else ()
+                        fb_str=", ".join(fallbacks) if fallbacks else "не найдены"
+                        return (
+                            f"✅ <b>Gemini:</b> отвечает\n"
+                            f"   Основная: <code>{escape(config.model)}</code> ({'в списке' if config.model in names else 'нет в списке'})\n"
+                            f"   Резерв: <code>{escape(fb_str)}</code>"
+                        )
+                    except ModelError as exc:
+                        return f"❌ <b>Gemini:</b> {escape(str(exc))}"
+                async def _check_mw():
+                    if not mw or not mw.enabled():
+                        return "⚪ <b>Merriam-Webster:</b> не настроен (/mwkey)"
+                    res=await mw.probe()
+                    return f"📚 <b>Merriam-Webster:</b> dict={escape(res.get('dict','—'))} · thes={escape(res.get('thes','—'))}"
+                async def _check_dg():
+                    if not tts or not tts.enabled():
+                        return "⚪ <b>Deepgram:</b> не настроен (/dgkey)"
+                    info=tts.summary()
+                    return f"🔊 <b>Deepgram:</b> {info['keys_ready']}/{info['keys_total']} слотов готовы (TTS {info['requests']} · STT {info.get('stt_requests',0)})"
+                g_line,mw_line,dg_line=await asyncio.gather(_check_gemini(),_check_mw(),_check_dg())
+                lex_s=getattr(lexicon,"stats",{}) or {}
+                c=db.cache_summary()
+                lines.extend([
+                    "",
+                    g_line,
+                    dg_line,
+                    mw_line,
+                    f"🌐 <b>Open-source API:</b> dict {lex_s.get('dict_hits',0)} · dm {lex_s.get('datamuse_hits',0)} · tat {lex_s.get('tatoeba_hits',0)} · LT {lex_s.get('lt_checks',0)} (ош. {lex_s.get('errors',0)})",
+                    f"💾 <b>SQLite:</b> ok · кэш {c['card_cache']} карт. / {c['lexical_cache']} слов. / {c['audio_cache']} аудио",
+                    "",
+                    "<i>Примечание: проверка моделей не расходует дневную квоту Gemini.</i>",
+                ])
+                status_text="\n".join(lines)
                 back=InlineKeyboardMarkup(inline_keyboard=[[
-                    InlineKeyboardButton(text="Повторить",callback_data="adm:health",style="primary"),
-                    InlineKeyboardButton(text="Назад",callback_data="adm:home")]])
+                    InlineKeyboardButton(text="🔄 Повторить",callback_data="adm:health",style="primary"),
+                    InlineKeyboardButton(text="↩ Назад",callback_data="adm:home")]])
                 with suppress(TelegramAPIError):
                     await q.message.edit_text(status_text,parse_mode="HTML",reply_markup=back)
             elif action_name=="users":
@@ -547,11 +581,11 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                 back_offset=int(parts[3]) if len(parts)>=4 and parts[3].isdigit() else 0
                 history=", ".join(db.seen(target)[-80:]) or "Пока пусто."
                 markup=InlineKeyboardMarkup(inline_keyboard=[[
-                    InlineKeyboardButton(text="К пользователю",callback_data=f"adm:u:{target}:{back_offset}",style="primary"),
-                    InlineKeyboardButton(text="К панели",callback_data="adm:home")]])
+                    InlineKeyboardButton(text="👤 К пользователю",callback_data=f"adm:u:{target}:{back_offset}",style="primary"),
+                    InlineKeyboardButton(text="↩ К панели",callback_data="adm:home")]])
                 with suppress(TelegramAPIError):
                     await q.message.edit_text(
-                        f"<b>История ID {target}</b>\n<blockquote expandable>{escape(history[:3200])}</blockquote>",
+                        f"📜 <b>История ID {target}</b>\n<blockquote expandable>{escape(history[:3200])}</blockquote>",
                         parse_mode="HTML",reply_markup=markup)
             elif action_name=="uact" and len(parts)>=5 and parts[3].isdigit() and parts[4].isdigit():
                 op,target,back_offset=parts[2],int(parts[3]),int(parts[4])
@@ -564,7 +598,7 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                         if op=="allow":
                             await q.bot.send_message(target,APPROVED_WELCOME,parse_mode="HTML",reply_markup=keyboard(db.user(target)))
                         else:
-                            await q.bot.send_message(target,"Доступ к боту закрыт. Если это ошибка, напишите администратору.")
+                            await q.bot.send_message(target,"🔒 Доступ к боту закрыт. Если это ошибка, напишите администратору.")
                 elif op in ("pause","resume"):
                     db.update(target,daily=int(op=="resume"))
                 await safe_answer(q,"Готово.")
@@ -579,15 +613,15 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                 is_allow=action_name=="allow"
                 db.update(target,allowed=int(is_allow),requested=0)
                 with suppress(TelegramAPIError):
-                    verdict="доступ разрешён" if is_allow else "заявка отклонена"
-                    await q.message.edit_text(f"<b>Заявка</b> <code>{target}</code> — {verdict}.",parse_mode="HTML")
+                    verdict="доступ разрешён ✅" if is_allow else "заявка отклонена ✖"
+                    await q.message.edit_text(f"📨 <b>Заявка</b> <code>{target}</code> — {verdict}.",parse_mode="HTML")
                 with suppress(TelegramAPIError):
                     if is_allow:
                         await q.bot.send_message(target,APPROVED_WELCOME,parse_mode="HTML",reply_markup=keyboard(db.user(target)))
                     else:
                         await q.bot.send_message(
                             target,
-                            f"Заявка отклонена. Если это ошибка, напишите администратору и сообщите ваш ID: <code>{target}</code>.",
+                            f"❌ Заявка отклонена. Если это ошибка, напишите администратору и сообщите ваш ID: <code>{target}</code>.",
                             parse_mode="HTML",
                         )
             else:
@@ -600,24 +634,24 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                 stamp=datetime.now(timezone.utc).strftime("%d.%m %H:%M UTC")
                 admin_markup=InlineKeyboardMarkup(inline_keyboard=[
                     [
-                        InlineKeyboardButton(text="Разрешить",callback_data=f"adm:allow:{uid}",style="success"),
-                        InlineKeyboardButton(text="Отклонить",callback_data=f"adm:revoke:{uid}",style="danger"),
+                        InlineKeyboardButton(text="✅ Разрешить",callback_data=f"adm:allow:{uid}",style="success"),
+                        InlineKeyboardButton(text="✖ Отклонить",callback_data=f"adm:revoke:{uid}",style="danger"),
                     ],
                     [
-                        InlineKeyboardButton(text="Скопировать ID",copy_text=CopyTextButton(text=str(uid))),
+                        InlineKeyboardButton(text="📋 Скопировать ID",copy_text=CopyTextButton(text=str(uid))),
                     ],
                 ])
                 admin_text=(
-                    "<b>Новая заявка на доступ</b>\n\n"
-                    f"От: {who}\n"
-                    f"ID: <code>{uid}</code>\n"
-                    f"Время: {stamp}"
+                    "📨 <b>Новая заявка на доступ</b>\n\n"
+                    f"👤 От: {who}\n"
+                    f"🆔 ID: <code>{uid}</code>\n"
+                    f"🕒 Время: {stamp}"
                 )
                 for admin in config.admins:
                     with suppress(TelegramAPIError):
                         await q.bot.send_message(admin,admin_text,parse_mode="HTML",reply_markup=admin_markup)
                 await q.message.answer(
-                    "<b>Заявка отправлена</b>\n\n"
+                    "📨 <b>Заявка отправлена</b>\n\n"
                     "Администратор уже получил уведомление. Как только доступ откроют, "
                     "я пришлю сюда сообщение — ничего дополнительно нажимать не нужно.\n\n"
                     "Если ответа долго нет, отправить повторно можно через час.",
@@ -625,15 +659,26 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                 )
             else:
                 await q.message.answer(
-                    "<b>Заявка уже в обработке</b>\n\n"
+                    "⏳ <b>Заявка уже в обработке</b>\n\n"
                     "Администратор уже получил уведомление. Ожидайте сообщения об открытии доступа — "
                     "повторную заявку можно отправить через час.",
                     parse_mode="HTML",
                 )
             return
         if not access(uid):
-            await safe_answer(q,"Доступ закрыт.")
-            await q.message.answer("Доступ закрыт.")
+            await safe_answer(q,"🔒 Доступ закрыт.")
+            await q.message.answer("🔒 Доступ закрыт. Отправьте /start.")
+            return
+        if data.startswith("help:"):
+            await safe_answer(q)
+            section=data.split(":",1)[1]
+            is_adm=uid in config.admins
+            if section=="home":
+                h_text,h_markup=help_home_view(is_admin=is_adm)
+            else:
+                h_text,h_markup=help_section_view(section,is_admin=is_adm)
+            with suppress(TelegramAPIError):
+                await q.message.edit_text(h_text,parse_mode="HTML",reply_markup=h_markup)
             return
         if data.startswith("quiz:"):
             await safe_answer(q)
@@ -663,8 +708,12 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                 return
             correct=chosen==item["answer"]
             db.record_quiz_result(uid,item["answer"],correct)
-            await safe_answer(q,"✅ Верно!" if correct else "Не совсем.")
-            await q.message.answer("✅ Верно! "+item["context"] if correct else "В карточке здесь было "+item["answer"]+". "+item["context"])
+            db.record_activity(uid,user_today(db.user(uid)))
+            await safe_answer(q,"✅ Верно! +15 XP" if correct else "Не совсем · +5 XP")
+            await q.message.answer(
+                f"✅ Верно! (+15 XP) {item['context']}" if correct
+                else f"💡 В карточке здесь было {item['answer']}. (+5 XP) {item['context']}"
+            )
             return
         if data.startswith("voc:"):
             token=data.split(":",1)[1]
@@ -893,10 +942,10 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                     buttons=[InlineKeyboardButton(text=w,callback_data=f"answer:{pending_q['token']}:{idx}",style="primary")
                              for idx,w in enumerate(pending_q["options"])]
                     rows=[buttons[i:i+2] for i in range(0,len(buttons),2)]
-                    rows.append([InlineKeyboardButton(text="Прогресс",callback_data="prog:home")])
+                    rows.append([InlineKeyboardButton(text="📊 Прогресс",callback_data="prog:home")])
                     with suppress(TelegramAPIError):
                         await q.message.edit_text(
-                            f"<b>Блиц-квиз</b>\n\n{escape(pending_q['question'])}",
+                            f"⚡ <b>Блиц-квиз</b>\n\n{escape(pending_q['question'])}",
                             parse_mode="HTML",reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
                 else:
                     q_text,q_markup=vocab_quiz_view(db,uid)
@@ -905,10 +954,10 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                             await q.message.edit_text(q_text,parse_mode="HTML",reply_markup=q_markup)
                     else:
                         back=InlineKeyboardMarkup(inline_keyboard=[[
-                            InlineKeyboardButton(text="Прогресс",callback_data="prog:home")]])
+                            InlineKeyboardButton(text="📊 Прогресс",callback_data="prog:home")]])
                         with suppress(TelegramAPIError):
                             await q.message.edit_text(
-                                "<b>Блиц-квиз</b>\n\nСохраните минимум 2 слова в словарь или запросите новую карточку.",
+                                "⚡ <b>Блиц-квиз</b>\n\nСохраните минимум 2 слова в словарь или запросите новую карточку.",
                                 parse_mode="HTML",reply_markup=back)
             else:
                 await safe_answer(q)
@@ -928,13 +977,13 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
             correct=target["rowid"]==chosen["rowid"]
             db.record_quiz_result(uid,target["display_word"],correct)
             db.record_activity(uid,user_today(db.user(uid)))
-            await safe_answer(q,"Верно · +15 XP" if correct else "+5 XP")
-            verdict=(f"<b>Верно</b> · +15 XP\n{escape(target['display_word'])} — {escape(target['translation'] or '')}"
+            await safe_answer(q,"✅ Верно · +15 XP" if correct else "+5 XP")
+            verdict=(f"✅ <b>Верно</b> · +15 XP\n{escape(target['display_word'])} — {escape(target['translation'] or '')}"
                      if correct else
-                     f"<b>Правильный вариант:</b> {escape(target['display_word'])} — {escape(target['translation'] or '')} (+5 XP)")
+                     f"💡 <b>Правильный вариант:</b> {escape(target['display_word'])} — {escape(target['translation'] or '')} (+5 XP)")
             markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="Ещё вопрос",callback_data="prog:quiz",style="primary"),
-                InlineKeyboardButton(text="Прогресс",callback_data="prog:home")]])
+                InlineKeyboardButton(text="➡️ Ещё вопрос",callback_data="prog:quiz",style="primary"),
+                InlineKeyboardButton(text="📊 Прогресс",callback_data="prog:home")]])
             with suppress(TelegramAPIError):
                 await q.message.edit_text(verdict,parse_mode="HTML",reply_markup=markup)
             return
@@ -954,21 +1003,22 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
             db.update(uid,levels=new_levels,level=effective_level({"levels":new_levels,"level":db.user(uid)["level"]}))
         u=db.user(uid)
         with suppress(TelegramAPIError):
-            await q.message.edit_text(settings_text(u),reply_markup=keyboard(u))
+            await q.message.edit_text(settings_text(u),parse_mode="HTML",reply_markup=keyboard(u))
     @dp.message(F.voice)
     async def handle_voice(m:Message):
         if m.chat.type!="private":
             return
         uid=m.from_user.id
         if not access(uid):
-            await m.answer("Доступ закрыт. Отправьте /start.")
+            await m.answer("🔒 Доступ закрыт. Отправьте /start.")
             return
         if not tts or not tts.enabled():
-            await m.answer("Оценка произношения требует настроенный Deepgram (/dgkey).")
+            hint=" Подключите Deepgram через /dgkey." if uid in config.admins else " Попробуйте позже."
+            await m.answer(f"🎤 Оценка произношения сейчас не настроена.{hint}")
             return
         voice=m.voice
         if not voice or (voice.duration or 0)<1:
-            await m.answer("Запись слишком короткая — запишите минимум 1 секунду.")
+            await m.answer("🎙 Запись слишком короткая — запишите минимум 1 секунду.")
             return
         if (voice.duration or 0)>20:
             await m.answer("Запись слишком длинная — максимум 20 секунд.")
@@ -1060,16 +1110,34 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
         cmd,_,arg=value.partition(" ")
         cmd=cmd.split("@")[0].lower()
         arg=arg.strip()
-        if cmd in ("/admin","/allow","/revoke","/users","/requests","/stats","/user","/pause","/resume","/history","/health","/feedback","/dgkey","/mwkey"):
+        if cmd in ("/admin","/allow","/revoke","/users","/requests","/stats","/user","/pause","/resume","/history","/health","/feedback","/dgkey","/mwkey","/broadcast"):
             if uid not in config.admins:
-                await m.answer("Команда доступна только администратору.")
+                await m.answer("🔒 Команда доступна только администратору.")
                 return
             if cmd=="/admin":
-                rich,fb_html,markup=admin_home_view(db,model,config,lexicon,tts=tts)
+                rich,fb_html,markup=admin_home_view(db,model,config,lexicon,tts=tts,mw=mw)
                 await send_rich(m,rich,fb_html,reply_markup=markup)
             elif cmd=="/stats":
-                rich,fb_html,markup=admin_stats_view(db,model,config,lexicon,tts=tts)
+                rich,fb_html,markup=admin_stats_view(db,model,config,lexicon,tts=tts,mw=mw,today_iso=user_today(db.user(uid)))
                 await send_rich(m,rich,fb_html,reply_markup=markup)
+            elif cmd=="/broadcast":
+                if not arg:
+                    await m.answer("Пример: <code>/broadcast Добавлена тренировка произношения — попробуйте /practice key!</code>",parse_mode="HTML")
+                    return
+                if len(arg)>2000:
+                    await m.answer("Сообщение слишком длинное (лимит 2000 символов).")
+                    return
+                targets=[u["id"] for u in db.users() if u["allowed"]==1 and u["id"]!=uid]
+                sent_ok=0
+                failed=0
+                payload=f"📢 <b>Обновление бота</b>\n\n{escape(arg)}"
+                for target_uid in targets:
+                    try:
+                        await m.bot.send_message(target_uid,payload,parse_mode="HTML")
+                        sent_ok+=1
+                    except TelegramAPIError:
+                        failed+=1
+                await m.answer(f"📢 Рассылка завершена: доставлено <b>{sent_ok}</b> из {len(targets)}" + (f" (ошибок: {failed})" if failed else "") + ".",parse_mode="HTML")
             elif cmd=="/dgkey":
                 if not tts:
                     await m.answer("Модуль Deepgram сейчас недоступен.")
@@ -1077,7 +1145,7 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                 parts=arg.split()
                 if not parts:
                     await m.answer(
-                        "Управление Deepgram (только в личке админа):\n"
+                        "🔊 Управление Deepgram (только в личке админа):\n"
                         "/dgkey 1 КЛЮЧ — сохранить слот 1–6 (сообщение удаляется)\n"
                         "/dgkey del 1 — удалить слот 1–6 из локального файла\n"
                         "/dgkey budget all 200 — задать стартовый бюджет (оценка $)\n"
@@ -1114,7 +1182,7 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                                 bal_note=item["error"]
                             break
                     del_note="" if deleted else "\nУдалите сообщение с ключом из чата вручную."
-                    await m.answer(f"Слот #{slot} сохранён и активирован (всего ключей: {total}, {bal_note}).{del_note}")
+                    await m.answer(f"✅ Слот #{slot} сохранён и активирован (всего ключей: {total}, {bal_note}).{del_note}")
                 elif sub=="budget":
                     if len(parts)==2 and parts[1].lower()=="clear":
                         tts.clear_runtime_budget()
@@ -1126,7 +1194,7 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                         except ValueError as exc:
                             await m.answer(str(exc) if "Бюджет" in str(exc) or "слот" in str(exc) or "Сначала" in str(exc) else "Укажите сумму числом, например: /dgkey budget all 200")
                             return
-                        await m.answer(f"Стартовый бюджет ${amount:.2f} сохранён (слотов: {updated}). Откройте /admin → Deepgram.")
+                        await m.answer(f"💰 Стартовый бюджет ${amount:.2f} сохранён (слотов: {updated}). Откройте /admin → Deepgram.")
                     else:
                         await m.answer("Формат: /dgkey budget all 200 | /dgkey budget 1 200 | /dgkey budget clear")
                 elif sub=="del" and len(parts)==2 and parts[1] in ("1","2","3","4","5","6"):
@@ -1141,7 +1209,7 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                     except ValueError as exc:
                         await m.answer(str(exc))
                         return
-                    await m.answer(f"Модель Deepgram обновлена: {chosen}")
+                    await m.answer(f"🎙 Модель Deepgram обновлена: {chosen}")
                 elif sub=="speed" and len(parts)==2:
                     try:
                         chosen_speed=tts.set_runtime_speed(parts[1])
@@ -1149,7 +1217,7 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                         await m.answer(str(exc))
                         return
                     label="1.00× (обычная)" if chosen_speed is None else f"{chosen_speed:.2f}×"
-                    await m.answer(f"Темп Deepgram обновлён: {label}")
+                    await m.answer(f"⏱ Темп Deepgram обновлён: {label}")
                 else:
                     await m.answer("Формат: /dgkey 1 КЛЮЧ | /dgkey budget all 200 | /dgkey del 1 | /dgkey model ИМЯ | /dgkey speed 0.80 | /dgkey clear")
             elif cmd=="/mwkey":
@@ -1160,7 +1228,7 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                 if not parts:
                     info=mw.summary()
                     await m.answer(
-                        "Управление Merriam-Webster (только в личке админа):\n"
+                        "📚 Управление Merriam-Webster (только в личке админа):\n"
                         "/mwkey dict КЛЮЧ — Collegiate Dictionary API\n"
                         "/mwkey thes КЛЮЧ — Collegiate Thesaurus API\n"
                         "/mwkey clear — очистить локальные ключи и вернуться к .env\n"
@@ -1180,9 +1248,11 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                     except ValueError as exc:
                         await m.answer(str(exc))
                         return
+                    ok_live,status_note=await mw.verify_key(sub)
                     del_note="" if deleted else "\nУдалите сообщение с ключом из чата вручную."
                     label="Collegiate Dictionary" if sub=="dict" else "Collegiate Thesaurus"
-                    await m.answer(f"Ключ Merriam-Webster ({label}) сохранён и активирован.{del_note}")
+                    icon="✅" if ok_live else "⚠️"
+                    await m.answer(f"{icon} Ключ Merriam-Webster ({label}) сохранён (проверка: {status_note}).{del_note}")
                 elif sub=="clear" and len(parts)==1:
                     mw.clear_runtime()
                     await m.answer("Локальные ключи Merriam-Webster очищены.")
@@ -1192,7 +1262,7 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                 parts=arg.split()
                 if len(parts)==2 and parts[0]=="resolve" and parts[1].isdigit():
                     ok=db.update_feedback(int(parts[1]),"resolved")
-                    await m.answer("Жалоба закрыта." if ok else "Жалоба не найдена.")
+                    await m.answer("✅ Жалоба закрыта." if ok else "Жалоба не найдена.")
                     return
                 items=db.list_feedback(limit=15,only_open=False)
                 if not items:
@@ -1222,9 +1292,9 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                 if cmd=="/requests":
                     for u in users:
                         if u["requested"] and not u["allowed"]:
-                            await m.answer(f"Заявка {u['id']}",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                                InlineKeyboardButton(text="Разрешить",callback_data=f"adm:allow:{u['id']}",style="success"),
-                                InlineKeyboardButton(text="Отклонить",callback_data=f"adm:revoke:{u['id']}",style="danger")]]))
+                            await m.answer(f"📨 Заявка {u['id']}",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                                InlineKeyboardButton(text="✅ Разрешить",callback_data=f"adm:allow:{u['id']}",style="success"),
+                                InlineKeyboardButton(text="✖ Отклонить",callback_data=f"adm:revoke:{u['id']}",style="danger")]]))
                 if not lines:
                     await m.answer("Список пуст.")
             elif cmd in ("/user","/history"):
@@ -1233,9 +1303,9 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                     return
                 u=db.user(int(arg))
                 if cmd=="/history":
-                    await m.answer("История ID "+str(u["id"])+"\n"+(", ".join(db.seen(u["id"])[-100:])[:3400] or "Пока пусто."))
+                    await m.answer("📜 История ID "+str(u["id"])+"\n"+(", ".join(db.seen(u["id"])[-100:])[:3400] or "Пока пусто."))
                 else:
-                    await m.answer(f"ID {u['id']}\nДоступ — {bool(u['allowed'])}\nРассылка — {bool(u['daily'])}\nЧасовой пояс — {u['timezone']}\nВремя — {u['send_time']}\nУровень — {effective_level(u)}\nУровни — {u['levels'] or 'не выбраны'}\nТемы — {u['topics']}\nВ словаре — {db.vocab_count(u['id'])}\nИстория — {len(db.seen(u['id']))} слов")
+                    await m.answer(f"👤 ID {u['id']}\nДоступ — {bool(u['allowed'])}\nРассылка — {bool(u['daily'])}\nЧасовой пояс — {u['timezone']}\nВремя — {u['send_time']}\nУровень — {effective_level(u)}\nУровни — {u['levels'] or 'не выбраны'}\nТемы — {u['topics']}\nВ словаре — {db.vocab_count(u['id'])}\nИстория — {len(db.seen(u['id']))} слов")
             else:
                 if not arg.isdigit() or int(arg)<=0:
                     await m.answer("Укажите числовой Telegram ID.")
@@ -1248,24 +1318,29 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                     db.update(target,daily=int(cmd=="/resume"))
                 else:
                     db.update(target,allowed=int(cmd=="/allow"),requested=0)
-                await m.answer("Доступ обновлён.")
+                await m.answer("✅ Готово.")
                 if cmd not in ("/pause","/resume"):
                   with suppress(TelegramAPIError):
-                    await m.bot.send_message(target,"Доступ разрешён. Отправьте /start." if cmd=="/allow" else "Доступ отозван.")
+                    if cmd=="/allow":
+                        await m.bot.send_message(target,APPROVED_WELCOME,parse_mode="HTML",reply_markup=keyboard(db.user(target)))
+                    else:
+                        await m.bot.send_message(target,"🔒 Доступ к боту закрыт. Если это ошибка, напишите администратору.")
             return
         if not access(uid):
-            await m.answer("Доступ закрыт. Отправьте /start.")
+            await m.answer("🔒 Доступ закрыт. Отправьте /start.")
             return
         if cmd=="/help":
-            await m.answer(HELP)
+            h_text,h_markup=help_home_view(is_admin=uid in config.admins)
+            await m.answer(h_text,parse_mode="HTML",reply_markup=h_markup)
         elif cmd=="/say":
             if not arg:
                 await m.answer(
-                    "Пример: <code>/say achieve</code> или <code>/say Could you repeat that slowly?</code>",
+                    "🔊 Пример: <code>/say achieve</code> или <code>/say Could you repeat that slowly?</code>",
                     parse_mode="HTML",
                 )
             elif not tts or not tts.enabled():
-                await m.answer("Озвучивание Deepgram сейчас не настроено.")
+                hint=" Подключите Deepgram через /dgkey." if uid in config.admins else " Попробуйте позже."
+                await m.answer(f"🔊 Озвучивание сейчас не настроено.{hint}")
             else:
                 cleaned=clean_tts_text(arg)
                 if not cleaned:
@@ -1284,24 +1359,42 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
         elif cmd=="/practice":
             if not arg:
                 await m.answer(
-                    "Пример: <code>/practice key</code> или <code>/practice Could you repeat that slowly?</code>",
+                    "🎤 Пример: <code>/practice key</code> или <code>/practice Could you repeat that slowly?</code>",
                     parse_mode="HTML",
                 )
             else:
                 await start_practice(m,uid,arg)
         elif cmd=="/define":
             if not arg:
-                await m.answer("Пример: <code>/define achieve</code>",parse_mode="HTML")
+                await m.answer("📚 Пример: <code>/define achieve</code>",parse_mode="HTML")
             elif not re.fullmatch(r"[A-Za-z][A-Za-z' -]{0,48}",arg):
                 await m.answer("Укажите английское слово до 48 символов.")
             else:
-                mw_data=await mw.lookup(arg) if (mw and mw.enabled()) else {}
-                dict_data=await lexicon.dictionary(arg) if lexicon else {}
-                if not mw_data.get("defs") and not mw_data.get("synonyms") and not dict_data.get("ipa") and not dict_data.get("synonyms"):
-                    hint=" (ключи Merriam-Webster не заданы — /mwkey)" if not (mw and mw.enabled()) else ""
-                    await m.answer(f"Не удалось найти словарную статью для «{escape(arg)}»{escape(hint)}.",parse_mode="HTML")
+                tasks=[]
+                labels=[]
+                if mw and mw.enabled():
+                    labels.append("mw")
+                    tasks.append(mw.lookup(arg))
+                if lexicon:
+                    labels.append("dict")
+                    tasks.append(lexicon.dictionary(arg))
+                    if " " not in arg:
+                        labels.append("dm")
+                        tasks.append(lexicon.datamuse(arg))
+                fetched=await asyncio.gather(*tasks,return_exceptions=True) if tasks else []
+                data_map={}
+                for label,res in zip(labels,fetched):
+                    data_map[label]=res if isinstance(res,dict) else {}
+                mw_data=data_map.get("mw",{})
+                dict_data=data_map.get("dict",{})
+                dm_data=data_map.get("dm",{})
+                syns=list(dict.fromkeys((mw_data.get("synonyms") or [])+(dict_data.get("synonyms") or [])+(dm_data.get("synonyms") or [])))
+                ants=list(dict.fromkeys((mw_data.get("antonyms") or [])+(dict_data.get("antonyms") or [])+(dm_data.get("antonyms") or [])))
+                if not mw_data.get("defs") and not syns and not ants and not dict_data.get("ipa") and not mw_data.get("pron"):
+                    hint=" (ключи Merriam-Webster не заданы — /mwkey)" if (uid in config.admins and not (mw and mw.enabled())) else ""
+                    await m.answer(f"🔎 Не удалось найти словарную статью для «{escape(arg)}»{escape(hint)}.",parse_mode="HTML")
                 else:
-                    lines=[f"<b>{escape(arg)}</b>"]
+                    lines=[f"📚 <b>{escape(arg)}</b>"]
                     meta_bits=[]
                     if mw_data.get("pos"):
                         meta_bits.append(mw_data["pos"])
@@ -1309,20 +1402,36 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                         meta_bits.append(dict_data["ipa"])
                     elif mw_data.get("pron"):
                         meta_bits.append(mw_data["pron"])
+                    freqs=dm_data.get("freqs") or {}
+                    freq_val=dm_data.get("head_freq")
+                    if freq_val is None:
+                        freq_val=freqs.get(arg.casefold())
+                    freq_lbl=frequency_label(freq_val)
+                    if freq_lbl:
+                        meta_bits.append(freq_lbl)
                     if meta_bits:
                         lines.append(f"<i>{escape(' · '.join(meta_bits))}</i>")
                     if mw_data.get("defs"):
                         lines.append("<b>Определения</b>\n"+"\n".join(f"• {escape(d)}" for d in mw_data["defs"][:3]))
-                    syns=mw_data.get("synonyms") or dict_data.get("synonyms") or []
-                    ants=mw_data.get("antonyms") or dict_data.get("antonyms") or []
                     if syns:
                         lines.append("<b>Синонимы:</b> "+escape(", ".join(syns[:12])))
                     if ants:
                         lines.append("<b>Антонимы:</b> "+escape(", ".join(ants[:8])))
-                    srcs=mw_data.get("sources") or dict_data.get("sources") or []
+                    srcs=list(dict.fromkeys((mw_data.get("sources") or [])+(dict_data.get("sources") or [])+(["datamuse.com"] if dm_data.get("synonyms") or dm_data.get("antonyms") else [])))
                     if srcs:
                         lines.append("<i>Источник: "+escape(", ".join(srcs))+"</i>")
-                    await m.answer("\n\n".join(lines),parse_mode="HTML")
+                    markup=None
+                    if tts and tts.enabled():
+                        tok=secrets.token_hex(4)
+                        db.save_card_action(
+                            tok,uid,arg[:80],"define",arg[:80],"","",arg[:240],
+                            tts_items_json=json.dumps([{"w":arg,"ex":""}],ensure_ascii=False),
+                        )
+                        markup=InlineKeyboardMarkup(inline_keyboard=[[
+                            InlineKeyboardButton(text="🔊 Озвучить",callback_data=f"audw:{tok}:0:slow",style="primary"),
+                            InlineKeyboardButton(text="🎤 Произнести",callback_data=f"prac:{tok}:0:w"),
+                        ]])
+                    await m.answer("\n\n".join(lines),parse_mode="HTML",reply_markup=markup)
         elif cmd=="/vocab":
             content,markup=vocab_view(uid,0)
             await m.answer(content,parse_mode="HTML",reply_markup=markup)
@@ -1331,15 +1440,27 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
             await send_rich(m,rich,fb_html,reply_markup=markup)
         elif cmd=="/check":
             if not arg:
-                await m.answer("Пример: <code>/check She don't like stuffv rooms.</code>",parse_mode="HTML")
+                await m.answer("✍️ Пример: <code>/check She don't like stuffv rooms.</code>",parse_mode="HTML")
             elif not lexicon:
                 await m.answer("Проверка текста сейчас недоступна.")
             else:
-                issues=await lexicon.check_text(arg)
-                if not issues:
-                    await m.answer("Замечаний не найдено (или лимит проверки временно занят).")
+                if hasattr(lexicon,"check_text_detailed"):
+                    issues,status=await lexicon.check_text_detailed(arg)
                 else:
-                    lines=["<b>Проверка текста · LanguageTool</b>"]
+                    issues=await lexicon.check_text(arg)
+                    status="ok"
+                if status=="too_long":
+                    await m.answer("⚠️ Текст слишком длинный — максимум 500 символов.")
+                elif status=="no_latin":
+                    await m.answer("✍️ Пришлите английское предложение на латинице.")
+                elif status=="rate_limited":
+                    await m.answer("⏳ Лимит проверок LanguageTool (10/мин) временно исчерпан. Повторите через минуту.")
+                elif status=="error":
+                    await m.answer("⚠️ Сервис проверки LanguageTool временно недоступен. Попробуйте чуть позже.")
+                elif not issues:
+                    await m.answer("✅ Ошибок и замечаний не найдено!")
+                else:
+                    lines=["✍️ <b>Проверка текста · LanguageTool</b>"]
                     for item in issues:
                         repl=f" → <code>{escape(', '.join(item['replacements']))}</code>" if item["replacements"] else ""
                         lines.append(f"• {escape(item['message'])}{repl}")
@@ -1347,7 +1468,7 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
         elif cmd in ("/settings","/levels"):
             await settings(m,uid)
         elif cmd=="/stats":
-            await m.answer("Статистика доступна только администратору.")
+            await m.answer("🔒 Статистика доступна только администратору.")
         elif cmd in ("/timezone","/time","/level","/topics","/translation","/count","/daily"):
             try:
                 extra={}
@@ -1368,23 +1489,25 @@ def build_dispatcher(db,model,config,lexicon=None,tts=None,mw=None):
                         raise ValueError()
                     field,val="topics",arg
                 elif cmd=="/translation":
-                    if arg not in ("full","short","none"):
+                    low=arg.lower()
+                    if low not in ("full","short","none"):
                         raise ValueError()
-                    field,val="translation",arg
+                    field,val="translation",low
                 elif cmd=="/count":
                     if not arg.isdigit() or not 1<=int(arg)<=5:
                         raise ValueError()
                     field,val="word_count",int(arg)
                 else:
-                    if arg not in ("on","off"):
+                    low=arg.lower()
+                    if low not in ("on","off"):
                         raise ValueError()
-                    field,val="daily",int(arg=="on")
+                    field,val="daily",int(low=="on")
                 db.update(uid,**{field:val,**extra})
                 await settings(m,uid)
             except (ValueError,ZoneInfoNotFoundError):
-                await m.answer("Не удалось сохранить. Примеры формата есть в /help.")
+                await m.answer("⚠️ Не удалось сохранить. Примеры формата есть в /help.")
         elif value.startswith("/"):
-            await m.answer("Неизвестная команда. Отправьте /help.")
+            await m.answer("❓ Неизвестная команда. Отправьте /help.")
         elif not 1<=len(value)<=100 or not re.search("[а-яА-ЯёЁa-zA-Z]",value):
             await m.answer("Пришлите русское или английское слово до 100 символов.")
         else:
@@ -1424,7 +1547,7 @@ async def main():
         BotCommand(command="translation",description="Формат перевода"),
         BotCommand(command="count",description="Слов в день"),
         BotCommand(command="daily",description="Включить или выключить рассылку"),
-        BotCommand(command="help",description="Все возможности бота"),
+        BotCommand(command="help",description="Интерактивная справка"),
         BotCommand(command="id",description="Узнать свой Telegram ID"),
     ]
     try:
@@ -1438,6 +1561,7 @@ async def main():
                 BotCommand(command="admin",description="Админ-панель"),
                 BotCommand(command="dgkey",description="Ключи и голос Deepgram"),
                 BotCommand(command="mwkey",description="Ключи Merriam-Webster"),
+                BotCommand(command="broadcast",description="Объявление активным пользователям"),
                 BotCommand(command="requests",description="Заявки на доступ"),
                 BotCommand(command="users",description="Список пользователей"),
                 BotCommand(command="stats",description="Статистика"),

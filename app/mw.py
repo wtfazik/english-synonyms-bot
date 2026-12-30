@@ -26,6 +26,17 @@ _KEY_RE = re.compile(r"^[A-Za-z0-9._-]{12,128}$")
 _WORD_RE = re.compile(r"^[A-Za-z][A-Za-z' -]{0,48}$")
 
 
+_MW_TAG_RE = re.compile(r"\{/?(?:bc|it|b|sc|sup|inf|ldquo|rdquo|gloss|parahw|phrase|qword|wi)\}")
+_MW_PIPE_RE = re.compile(r"\{(?:sx|a_link|d_link|et_link|i_link|dxt)\|([^|}]+)(?:\|[^}]*)?\}")
+
+
+def _clean_mw_text(value: Any) -> str:
+    text = str(value or "")
+    text = _MW_PIPE_RE.sub(r"\1", text)
+    text = _MW_TAG_RE.sub("", text)
+    return " ".join(text.split()).strip()
+
+
 def _parse_mw_dict(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, list) or not payload:
         return {}
@@ -34,17 +45,20 @@ def _parse_mw_dict(payload: Any) -> dict[str, Any]:
     if not entries:
         return {}
     entry = entries[0]
-    pos = str(entry.get("fl") or "").strip()
+    pos = _clean_mw_text(entry.get("fl"))
     pron = ""
-    for pr in ((entry.get("hwi") or {}).get("prs") or []):
-        val = str(pr.get("mw") or "").strip()
+    hwi = entry.get("hwi") if isinstance(entry.get("hwi"), dict) else {}
+    for pr in (hwi.get("prs") or []):
+        if not isinstance(pr, dict):
+            continue
+        val = _clean_mw_text(pr.get("mw"))
         if val:
             pron = val
             break
     defs: list[str] = []
     for item in entries[:2]:
         for sdef in (item.get("shortdef") or []):
-            clean = " ".join(str(sdef).split()).strip()
+            clean = _clean_mw_text(sdef)
             if clean and clean not in defs:
                 defs.append(clean[:180])
             if len(defs) >= 3:
@@ -64,21 +78,21 @@ def _parse_mw_thesaurus(payload: Any) -> dict[str, Any]:
     ants: set[str] = set()
     defs: list[str] = []
     for entry in entries[:2]:
-        meta = entry.get("meta") or {}
+        meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
         for group in (meta.get("syns") or []):
             if isinstance(group, list):
                 for word in group:
-                    w = str(word or "").strip().casefold()
+                    w = _clean_mw_text(word).casefold()
                     if w:
                         syns.add(w)
         for group in (meta.get("ants") or []):
             if isinstance(group, list):
                 for word in group:
-                    w = str(word or "").strip().casefold()
+                    w = _clean_mw_text(word).casefold()
                     if w:
                         ants.add(w)
         for sdef in (entry.get("shortdef") or []):
-            clean = " ".join(str(sdef).split()).strip()
+            clean = _clean_mw_text(sdef)
             if clean and clean not in defs:
                 defs.append(clean[:180])
             if len(defs) >= 2:
@@ -308,6 +322,45 @@ class MerriamWebster:
         result["defs"] = list(dict.fromkeys(result["defs"]))[:3]
         result["sources"] = list(dict.fromkeys(result["sources"]))
         return result
+
+    async def verify_key(self, kind: str, probe_word: str = "test") -> tuple[bool, str]:
+        """Validate a configured MW key live without caching or exposing the secret."""
+        if kind not in ("dict", "thes"):
+            return False, "неверный тип"
+        key = self.dict_key if kind == "dict" else self.thes_key
+        if not key:
+            return False, "не задан"
+        ref = "collegiate" if kind == "dict" else "thesaurus"
+        ok, payload = await self._fetch_ref(ref, probe_word, key)
+        if not ok:
+            return False, self.stats["last_error"] or f"{ref}: ошибка"
+        if isinstance(payload, list):
+            return True, "работает"
+        return False, "неожиданный ответ API"
+
+    async def probe(self) -> dict[str, str]:
+        out: dict[str, str] = {}
+        tasks = []
+        kinds = []
+        if self.dict_key:
+            kinds.append("dict")
+            tasks.append(self.verify_key("dict"))
+        else:
+            out["dict"] = "не задан"
+        if self.thes_key:
+            kinds.append("thes")
+            tasks.append(self.verify_key("thes"))
+        else:
+            out["thes"] = "не задан"
+        if tasks:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for kind, res in zip(kinds, results):
+                if isinstance(res, tuple):
+                    _, msg = res
+                    out[kind] = msg
+                else:
+                    out[kind] = "ошибка проверки"
+        return out
 
     def summary(self) -> dict[str, Any]:
         return {

@@ -6,7 +6,7 @@ import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from aiogram.types import CopyTextButton, DisabledButton, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import DisabledButton, InlineKeyboardButton, InlineKeyboardMarkup
 from .db import normalize
 from .lexicon import is_safe_audio_url
 from .render import contains_word, select_main_card, short
@@ -86,50 +86,58 @@ def build_card_markup(
     has_examples=False,
 ):
     rows = []
-    top_row = []
     if quiz_token:
-        top_row.append(
-            InlineKeyboardButton(
-                text="🎯 Проверить себя",
-                callback_data=f"quiz:{quiz_token}",
-                style="primary",
-            )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🎯 Проверить себя",
+                    callback_data=f"quiz:{quiz_token}",
+                    style="primary",
+                )
+            ]
         )
-    if top_word:
-        label = short(top_word, 22)
-        top_row.append(
-            InlineKeyboardButton(
-                text=f"📋 {label}",
-                copy_text=CopyTextButton(text=top_word[:256]),
-            )
-        )
-    if top_row:
-        rows.append(top_row)
 
-    media_row = []
     if has_audio:
-        media_row.append(
-            InlineKeyboardButton(
-                text="🔊 Аудио",
-                callback_data=f"aud:{action_token}",
-            )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🔊 Аудио",
+                    callback_data=f"aud:{action_token}",
+                ),
+                InlineKeyboardButton(
+                    text="🎤 Произнести",
+                    callback_data=f"prac:{action_token}:0:w",
+                    style="primary",
+                ),
+            ]
         )
-    elif audio_url:
-        media_row.append(
-            InlineKeyboardButton(
-                text="🔊 Аудио",
-                url=audio_url,
+        if has_examples:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="📚 Примеры",
+                        callback_data=f"tat:{action_token}",
+                    )
+                ]
             )
-        )
-    if has_examples:
-        media_row.append(
-            InlineKeyboardButton(
-                text="📚 Примеры",
-                callback_data=f"tat:{action_token}",
+    else:
+        media_row = []
+        if audio_url:
+            media_row.append(
+                InlineKeyboardButton(
+                    text="🔊 Аудио",
+                    url=audio_url,
+                )
             )
-        )
-    if media_row:
-        rows.append(media_row)
+        if has_examples:
+            media_row.append(
+                InlineKeyboardButton(
+                    text="📚 Примеры",
+                    callback_data=f"tat:{action_token}",
+                )
+            )
+        if media_row:
+            rows.append(media_row)
 
     bottom_row = []
     if top_word:

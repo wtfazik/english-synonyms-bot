@@ -380,6 +380,28 @@ class DeepgramTTS:
         except Exception:
             pass
 
+    def _classify_failure(self, idx: int, slot: int, status: int, headers, prefix: str = "") -> str | None:
+        if status == 402:
+            self.key_until[idx] = time.monotonic() + 86400.0
+            reason = "недостаточно баланса (HTTP 402)"
+        elif status == 429:
+            wait_s = _parse_retry_after(headers.get("retry-after"))
+            self.key_until[idx] = time.monotonic() + wait_s
+            reason = "лимит запросов (HTTP 429)"
+        elif status in (401, 403):
+            self.key_until[idx] = time.monotonic() + 3600.0
+            reason = f"ключ отклонён (HTTP {status})"
+        elif status >= 500:
+            self.key_until[idx] = time.monotonic() + 20.0
+            reason = f"сервер недоступен (HTTP {status})"
+        else:
+            self._record_usage(slot, errors=1)
+            self.stats["last_error"] = f"{prefix}слот #{slot}: HTTP {status}"
+            return None
+        self._record_usage(slot, errors=1)
+        self.stats["last_error"] = f"{prefix}слот #{slot}: {reason}"
+        return reason
+
     async def synthesize(self, text: str, *, slow: bool = False, speed: float | None = None) -> AudioResult:
         if not self.keys:
             raise TTSError("Deepgram не настроен.")
@@ -456,26 +478,10 @@ class DeepgramTTS:
                     text=cleaned,
                 )
 
-            if status == 402:
-                self.key_until[idx] = time.monotonic() + 86400.0
-                last_reason = "недостаточно баланса (HTTP 402)"
-            elif status == 429:
-                wait_s = _parse_retry_after(response.headers.get("retry-after"))
-                self.key_until[idx] = time.monotonic() + wait_s
-                last_reason = "лимит запросов (HTTP 429)"
-            elif status in (401, 403):
-                self.key_until[idx] = time.monotonic() + 3600.0
-                last_reason = f"ключ отклонён (HTTP {status})"
-            elif status >= 500:
-                self.key_until[idx] = time.monotonic() + 20.0
-                last_reason = f"сервер недоступен (HTTP {status})"
-            else:
-                self._record_usage(slot, errors=1)
-                self.stats["last_error"] = f"слот #{slot}: HTTP {status}"
+            reason = self._classify_failure(idx, slot, status, response.headers)
+            if reason is None:
                 raise TTSError(f"Не удалось синтезировать произношение (HTTP {status}).")
-
-            self._record_usage(slot, errors=1)
-            self.stats["last_error"] = f"слот #{slot}: {last_reason}"
+            last_reason = reason
             if attempt_pos + 1 < len(indices):
                 self.stats["failovers"] += 1
 
@@ -540,12 +546,14 @@ class DeepgramTTS:
             if status == 200:
                 try:
                     body = response.json()
+                    if not isinstance(body, dict):
+                        raise ValueError("not dict")
                     alt = body["results"]["channels"][0]["alternatives"][0]
                     transcript = str(alt.get("transcript") or "").strip()
                     confidence = float(alt.get("confidence") or 0.0)
-                    words = list(alt.get("words") or [])
+                    words = [w for w in (alt.get("words") or []) if isinstance(w, dict)]
                     used_dur = float((body.get("metadata") or {}).get("duration") or duration_s or 1.0)
-                except (ValueError, KeyError, IndexError, TypeError):
+                except (ValueError, KeyError, IndexError, TypeError, AttributeError):
                     self._record_usage(slot, errors=1)
                     self.stats["last_error"] = f"STT слот #{slot}: неверный JSON"
                     raise TTSError("Deepgram вернул неожиданный ответ. Попробуйте ещё раз.") from None
@@ -565,26 +573,10 @@ class DeepgramTTS:
                     "slot": slot,
                 }
 
-            if status == 402:
-                self.key_until[idx] = time.monotonic() + 86400.0
-                last_reason = "недостаточно баланса (HTTP 402)"
-            elif status == 429:
-                wait_s = _parse_retry_after(response.headers.get("retry-after"))
-                self.key_until[idx] = time.monotonic() + wait_s
-                last_reason = "лимит запросов (HTTP 429)"
-            elif status in (401, 403):
-                self.key_until[idx] = time.monotonic() + 3600.0
-                last_reason = f"ключ отклонён (HTTP {status})"
-            elif status >= 500:
-                self.key_until[idx] = time.monotonic() + 20.0
-                last_reason = f"сервер недоступен (HTTP {status})"
-            else:
-                self._record_usage(slot, errors=1)
-                self.stats["last_error"] = f"STT слот #{slot}: HTTP {status}"
+            reason = self._classify_failure(idx, slot, status, response.headers, prefix="STT ")
+            if reason is None:
                 raise TTSError(f"Не удалось распознать речь (HTTP {status}).")
-
-            self._record_usage(slot, errors=1)
-            self.stats["last_error"] = f"STT слот #{slot}: {last_reason}"
+            last_reason = reason
             if attempt_pos + 1 < len(indices):
                 self.stats["failovers"] += 1
 

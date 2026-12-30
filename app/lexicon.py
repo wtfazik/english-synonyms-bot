@@ -42,13 +42,36 @@ def is_safe_audio_url(url: str) -> bool:
     return parsed.scheme == "https" and parsed.hostname in SAFE_AUDIO_HOSTS
 
 
+def frequency_label(freq: float | int | None) -> str:
+    if freq is None:
+        return ""
+    try:
+        val = float(freq)
+    except (ValueError, TypeError):
+        return ""
+    if val >= 20.0:
+        return "частотное"
+    if val >= 3.0:
+        return "обычная частота"
+    if val > 0:
+        return "редкое"
+    return ""
+
+
 def _pick_freedict_ipa(entries) -> str:
     preferred = []
     fallback = []
+    if not isinstance(entries, list):
+        return ""
     for entry in entries:
-        if (entry.get("language") or {}).get("code") not in (None, "en"):
+        if not isinstance(entry, dict):
+            continue
+        lang = entry.get("language")
+        if isinstance(lang, dict) and lang.get("code") not in (None, "en"):
             continue
         for pron in entry.get("pronunciations") or []:
+            if not isinstance(pron, dict):
+                continue
             text = (pron.get("text") or "").strip()
             if not text or pron.get("type") not in (None, "ipa"):
                 continue
@@ -63,10 +86,17 @@ def _pick_freedict_ipa(entries) -> str:
 def _collect_freedict_relations(entries):
     synonyms = set()
     antonyms = set()
+    if not isinstance(entries, list):
+        return [], []
     for entry in entries:
-        if (entry.get("language") or {}).get("code") not in (None, "en"):
+        if not isinstance(entry, dict):
+            continue
+        lang = entry.get("language")
+        if isinstance(lang, dict) and lang.get("code") not in (None, "en"):
             continue
         for sense in entry.get("senses") or []:
+            if not isinstance(sense, dict):
+                continue
             for item in sense.get("synonyms") or []:
                 val = item if isinstance(item, str) else item.get("word", "") if isinstance(item, dict) else ""
                 if val.strip():
@@ -86,9 +116,13 @@ def _parse_dictdev(payload):
     if not isinstance(payload, list):
         return ipa, audio, [], []
     for entry in payload:
+        if not isinstance(entry, dict):
+            continue
         if not ipa and isinstance(entry.get("phonetic"), str):
             ipa = entry["phonetic"].strip()
         for ph in entry.get("phonetics") or []:
+            if not isinstance(ph, dict):
+                continue
             if not ipa and isinstance(ph.get("text"), str) and ph["text"].strip():
                 ipa = ph["text"].strip()
             cand_audio = (ph.get("audio") or "").strip()
@@ -96,11 +130,15 @@ def _parse_dictdev(payload):
                 if not audio or "-us." in cand_audio.casefold():
                     audio = cand_audio
         for meaning in entry.get("meanings") or []:
+            if not isinstance(meaning, dict):
+                continue
             for key, target in (("synonyms", synonyms), ("antonyms", antonyms)):
                 for word in meaning.get(key) or []:
                     if isinstance(word, str) and word.strip():
                         target.add(word.strip().casefold())
             for dfn in meaning.get("definitions") or []:
+                if not isinstance(dfn, dict):
+                    continue
                 for key, target in (("synonyms", synonyms), ("antonyms", antonyms)):
                     for word in dfn.get(key) or []:
                         if isinstance(word, str) and word.strip():
@@ -113,7 +151,7 @@ class Lexicon:
         self.db = db
         self.mw = mw
         self._owns_client = client is None
-        self.client = client or httpx.AsyncClient(timeout=4.0, follow_redirects=False)
+        self.client = client or httpx.AsyncClient(timeout=4.5, follow_redirects=False)
         self._lt_times: deque[float] = deque()
         self.stats = {
             "dict_hits": 0,
@@ -157,6 +195,8 @@ class Lexicon:
         synonyms = set()
         antonyms = set()
         sources = []
+        fd_transient = False
+        dev_transient = False
         any_ok = False
 
         # Fetch FreeDictionaryAPI.com (IPA/relations) and dictionaryapi.dev (MP3 audio/fallback) concurrently.
@@ -172,7 +212,7 @@ class Lexicon:
             any_ok = True
             try:
                 body = fd_res.json()
-                entries = body.get("entries") or []
+                entries = body.get("entries") if isinstance(body, dict) else []
                 ipa = _pick_freedict_ipa(entries)
                 syn, ant = _collect_freedict_relations(entries)
                 synonyms.update(syn)
@@ -180,8 +220,13 @@ class Lexicon:
                 if ipa or syn or ant:
                     sources.append("freedictionaryapi.com")
             except (ValueError, TypeError, AttributeError):
+                fd_transient = True
                 self.stats["errors"] += 1
         elif isinstance(fd_res, Exception):
+            fd_transient = True
+            self.stats["errors"] += 1
+        elif isinstance(fd_res, httpx.Response) and fd_res.status_code != 404:
+            fd_transient = True
             self.stats["errors"] += 1
 
         if isinstance(dev_res, httpx.Response) and dev_res.status_code == 200:
@@ -197,15 +242,18 @@ class Lexicon:
                 if d_ipa or d_audio or d_syn or d_ant:
                     sources.append("dictionaryapi.dev")
             except (ValueError, TypeError, AttributeError):
+                dev_transient = True
                 self.stats["errors"] += 1
         elif isinstance(dev_res, Exception):
+            dev_transient = True
+            self.stats["errors"] += 1
+        elif isinstance(dev_res, httpx.Response) and dev_res.status_code != 404:
+            dev_transient = True
             self.stats["errors"] += 1
 
-        if not any_ok and not (
-            (isinstance(fd_res, httpx.Response) and fd_res.status_code == 404)
-            or (isinstance(dev_res, httpx.Response) and dev_res.status_code == 404)
-        ):
-            # Do not cache transient network outages.
+        has_data = bool(ipa or audio_url or synonyms or antonyms)
+        if not any_ok and (fd_transient or dev_transient):
+            # Do not cache transient network/rate-limit outages as empty entries.
             return {}
 
         data = {
@@ -216,8 +264,12 @@ class Lexicon:
             "antonyms": sorted(antonyms)[:30],
             "sources": sources,
         }
-        ttl = CACHE_TTL_DICT if (ipa or audio_url or synonyms or antonyms) else CACHE_TTL_EMPTY
-        self._set_json_cache(key, data, ttl)
+        # Only cache partial or empty responses long-term when neither endpoint had a transient failure.
+        if has_data and not (fd_transient and dev_transient):
+            ttl = CACHE_TTL_DICT if not (fd_transient or dev_transient) else 3600
+            self._set_json_cache(key, data, ttl)
+        elif not fd_transient and not dev_transient:
+            self._set_json_cache(key, data, CACHE_TTL_EMPTY)
         return data
 
     async def datamuse(self, word: str) -> dict:
@@ -237,49 +289,78 @@ class Lexicon:
         async def fetch_ant():
             return await self.client.get(f"https://api.datamuse.com/words?rel_ant={slug}&max=15")
 
-        syn_res, ant_res = await asyncio.gather(fetch_syn(), fetch_ant(), return_exceptions=True)
+        async def fetch_freq():
+            return await self.client.get(f"https://api.datamuse.com/words?sp={slug}&max=1&md=f")
+
+        syn_res, ant_res, freq_res = await asyncio.gather(fetch_syn(), fetch_ant(), fetch_freq(), return_exceptions=True)
         synonyms = []
         antonyms = []
         freqs = {}
-        ok = False
+        head_freq = None
+        syn_ok = False
+        ant_ok = False
         if isinstance(syn_res, httpx.Response) and syn_res.status_code == 200:
-            ok = True
             try:
-                for item in syn_res.json():
-                    w = (item.get("word") or "").strip().casefold()
-                    if w:
-                        synonyms.append(w)
-                        for tag in item.get("tags") or []:
-                            if isinstance(tag, str) and tag.startswith("f:"):
-                                try:
-                                    freqs[w] = float(tag[2:])
-                                except ValueError:
-                                    pass
+                payload = syn_res.json()
+                if isinstance(payload, list):
+                    syn_ok = True
+                    for item in payload:
+                        if not isinstance(item, dict):
+                            continue
+                        w = (item.get("word") or "").strip().casefold()
+                        if w:
+                            synonyms.append(w)
+                            for tag in item.get("tags") or []:
+                                if isinstance(tag, str) and tag.startswith("f:"):
+                                    try:
+                                        freqs[w] = float(tag[2:])
+                                    except ValueError:
+                                        pass
             except (ValueError, TypeError, AttributeError):
                 self.stats["errors"] += 1
-        elif isinstance(syn_res, Exception):
+        else:
             self.stats["errors"] += 1
 
         if isinstance(ant_res, httpx.Response) and ant_res.status_code == 200:
-            ok = True
             try:
-                for item in ant_res.json():
-                    w = (item.get("word") or "").strip().casefold()
-                    if w:
-                        antonyms.append(w)
+                payload = ant_res.json()
+                if isinstance(payload, list):
+                    ant_ok = True
+                    for item in payload:
+                        if not isinstance(item, dict):
+                            continue
+                        w = (item.get("word") or "").strip().casefold()
+                        if w:
+                            antonyms.append(w)
             except (ValueError, TypeError, AttributeError):
                 self.stats["errors"] += 1
-        elif isinstance(ant_res, Exception):
+        else:
             self.stats["errors"] += 1
 
-        if not ok:
+        if isinstance(freq_res, httpx.Response) and freq_res.status_code == 200:
+            try:
+                payload = freq_res.json()
+                if isinstance(payload, list) and payload and isinstance(payload[0], dict):
+                    matched = (payload[0].get("word") or "").strip().casefold()
+                    if matched == clean.casefold():
+                        for tag in payload[0].get("tags") or []:
+                            if isinstance(tag, str) and tag.startswith("f:"):
+                                head_freq = float(tag[2:])
+                                freqs[matched] = head_freq
+                                break
+            except (ValueError, TypeError, AttributeError):
+                pass
+
+        if not syn_ok and not ant_ok:
             return {}
         data = {
             "synonyms": list(dict.fromkeys(synonyms))[:20],
             "antonyms": list(dict.fromkeys(antonyms))[:20],
             "freqs": freqs,
+            "head_freq": head_freq,
         }
-        self._set_json_cache(key, data, CACHE_TTL_DICT)
+        # Only cache for 30 days when both synonym and antonym endpoints succeeded.
+        self._set_json_cache(key, data, CACHE_TTL_DICT if (syn_ok and ant_ok) else 3600)
         return data
 
     async def tatoeba_examples(self, word: str, limit: int = 4) -> list[tuple[str, str]]:
@@ -306,6 +387,9 @@ class Lexicon:
                 self.stats["errors"] += 1
                 return []
             body = r.json()
+            if not isinstance(body, dict):
+                self.stats["errors"] += 1
+                return []
         except (httpx.HTTPError, ValueError, TypeError):
             self.stats["errors"] += 1
             return []
@@ -315,17 +399,26 @@ class Lexicon:
         seen_en = set()
         single = bool(SINGLE_EN_WORD_RE.fullmatch(clean))
         for row in body.get("data") or []:
+            if not isinstance(row, dict):
+                continue
             en = " ".join((row.get("text") or "").split())
             if not en or len(en) > 150 or len(en) < 8 or en.casefold() in seen_en:
                 continue
+            raw_trans = row.get("translations") or []
+            flat_trans = []
+            for entry in raw_trans:
+                if isinstance(entry, dict):
+                    flat_trans.append(entry)
+                elif isinstance(entry, list):
+                    flat_trans.extend(sub for sub in entry if isinstance(sub, dict))
             translations = [
-                t for t in (row.get("translations") or [])
+                t for t in flat_trans
                 if t.get("lang") == "rus" and (t.get("text") or "").strip()
             ]
             if not translations:
                 continue
             translations.sort(key=lambda t: (0 if t.get("is_direct") else 1, len(t.get("text") or "")))
-            ru = " ".join(translations[0]["text"].split())
+            ru = " ".join(str(translations[0]["text"]).split())
             if not ru or len(ru) > 180:
                 continue
             seen_en.add(en.casefold())
@@ -347,49 +440,71 @@ class Lexicon:
         self._lt_times.append(now)
         return True
 
-    async def check_text(self, text: str) -> list[dict]:
+    async def check_text_detailed(self, text: str) -> tuple[list[dict], str]:
+        """Check English text via LanguageTool and return (issues, status)."""
         clean = " ".join((text or "").split())
-        if not clean or len(clean) > 500 or not HAS_LATIN_RE.search(clean):
-            return []
+        if not clean:
+            return [], "empty"
+        if len(clean) > 500:
+            return [], "too_long"
+        if not HAS_LATIN_RE.search(clean):
+            return [], "no_latin"
         digest = hashlib.sha256(clean.encode("utf-8")).hexdigest()[:24]
         key = f"lt:{digest}"
         cached = self._get_json_cache(key)
         if cached is not None:
-            return cached
+            return cached, "ok"
         if not self._lt_allow():
-            return []
+            return [], "rate_limited"
         self.stats["lt_checks"] += 1
         try:
             r = await self.client.post(
                 "https://api.languagetool.org/v2/check",
                 data={"text": clean, "language": "en-US"},
             )
+            if r.status_code == 429:
+                self.stats["errors"] += 1
+                return [], "rate_limited"
             if r.status_code != 200:
                 self.stats["errors"] += 1
-                return []
+                return [], "error"
             body = r.json()
+            if not isinstance(body, dict):
+                self.stats["errors"] += 1
+                return [], "error"
         except (httpx.HTTPError, ValueError, TypeError):
             self.stats["errors"] += 1
-            return []
+            return [], "error"
 
         matches = []
-        for item in (body.get("matches") or [])[:4]:
-            rule = item.get("rule") or {}
+        for item in (body.get("matches") or [])[:6]:
+            if not isinstance(item, dict):
+                continue
+            rule = item.get("rule") if isinstance(item.get("rule"), dict) else {}
             # Ignore pure whitespace/stylistic hints on short learning cards.
             if rule.get("issueType") in ("whitespace", "style"):
                 continue
-            repl = [rep.get("value", "") for rep in (item.get("replacements") or [])[:3] if rep.get("value")]
-            ctx = (item.get("context") or {}).get("text", "")
+            repl = [
+                str(rep.get("value", ""))
+                for rep in (item.get("replacements") or [])[:3]
+                if isinstance(rep, dict) and rep.get("value")
+            ]
+            ctx_obj = item.get("context") if isinstance(item.get("context"), dict) else {}
+            ctx = str(ctx_obj.get("text") or "")
             matches.append({
-                "message": (item.get("shortMessage") or item.get("message") or "").strip(),
+                "message": str(item.get("shortMessage") or item.get("message") or "").strip(),
                 "replacements": repl,
                 "context": ctx.strip()[:120],
-                "issue_type": rule.get("issueType", ""),
+                "issue_type": str(rule.get("issueType") or ""),
             })
         if matches:
             self.stats["lt_issues"] += len(matches)
         self._set_json_cache(key, matches, CACHE_TTL_LT)
-        return matches
+        return matches, "ok"
+
+    async def check_text(self, text: str) -> list[dict]:
+        issues, _ = await self.check_text_detailed(text)
+        return issues
 
     async def enrich_card(self, result: Card | Collection, active_levels=None, *, check_examples: bool = False) -> dict:
         _, _, main, visible = select_main_card(result, active_levels)
@@ -400,7 +515,7 @@ class Lexicon:
                 verified_cefr[word.en.casefold()] = found
 
         if not visible:
-            return {"ipa": "", "audio_url": "", "audio_word": "", "verified_cefr": verified_cefr, "notes": []}
+            return {"ipa": "", "audio_url": "", "audio_word": "", "verified_cefr": verified_cefr, "notes": [], "freqs": {}}
 
         top_word = visible[0].en
         ref_word = main.source.strip() if SINGLE_EN_WORD_RE.fullmatch(main.source.strip()) else top_word
@@ -447,4 +562,5 @@ class Lexicon:
             "verified_cefr": verified_cefr,
             "notes": notes[:2],
             "example_word": normalize(top_word) if HAS_LATIN_RE.search(top_word) else "",
+            "freqs": dict(dm_info.get("freqs") or {}),
         }

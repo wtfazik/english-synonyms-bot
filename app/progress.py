@@ -190,8 +190,8 @@ def progress_home_view(db, uid, today_iso):
 
     rich = InputRichMessage(
         blocks=[
-            InputRichBlockSectionHeading(text="Прогресс", size=1),
-            InputRichBlockParagraph(text=rank_meta),
+            InputRichBlockSectionHeading(text="📊 Прогресс", size=1),
+            InputRichBlockParagraph(text=f"🏅 {rank_meta}"),
             InputRichBlockPreformatted(text=bars_block, language="text"),
             InputRichBlockTable(
                 cells=table_rows,
@@ -201,7 +201,7 @@ def progress_home_view(db, uid, today_iso):
             ),
             InputRichBlockPreformatted(text=week_text, language="text"),
             InputRichBlockDetails(
-                summary=f"Достижения · {unlocked}/{len(badges)}",
+                summary=f"🏆 Достижения · {unlocked}/{len(badges)}",
                 blocks=[InputRichBlockPreformatted(text="\n".join(badge_lines), language="text")],
                 is_open=False,
             ),
@@ -209,24 +209,24 @@ def progress_home_view(db, uid, today_iso):
         ]
     )
     fallback = (
-        f"<b>Прогресс</b> · {escape(m['title'])} ({m['xp']} XP)\n\n"
+        f"📊 <b>Прогресс</b> · {escape(m['title'])} ({m['xp']} XP)\n\n"
         f"<pre>{escape(bars_block)}\n\n"
         f"Серия    : {m['streak']} дн. (макс. {m['best']})\n"
         f"Изучено  : {m['studied']} · словарь {m['saved']}\n"
         f"Квизы    : {escape(quiz_val)}{escape(pron_fb)}\n\n"
         f"{escape(week_text)}</pre>"
-        f"\nДостижения: {unlocked}/{len(badges)}"
+        f"\n🏆 Достижения: {unlocked}/{len(badges)}"
     )
     markup = InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="Блиц-квиз", callback_data="prog:quiz", style="primary"),
-                InlineKeyboardButton(text="Карточка", callback_data="prog:flash:0", style="primary"),
+                InlineKeyboardButton(text="⚡ Блиц-квиз", callback_data="prog:quiz", style="primary"),
+                InlineKeyboardButton(text="🃏 Карточка", callback_data="prog:flash:0", style="primary"),
             ],
             [
-                InlineKeyboardButton(text="Достижения", callback_data="prog:badges"),
-                InlineKeyboardButton(text="Словарь", callback_data="vcpage:0"),
-                InlineKeyboardButton(text="Обновить", callback_data="prog:home"),
+                InlineKeyboardButton(text="🏆 Достижения", callback_data="prog:badges"),
+                InlineKeyboardButton(text="📖 Словарь", callback_data="vcpage:0"),
+                InlineKeyboardButton(text="🔄 Обновить", callback_data="prog:home"),
             ],
         ]
     )
@@ -246,14 +246,14 @@ def badges_view(db, uid, today_iso):
     unlocked = sum(1 for item in items if item[2])
     table_rows = [
         [
-            _cell(f"{'✓ ' if done else '· '}{name}"),
+            _cell(f"{'✅ ' if done else '▫️ '}{name}"),
             _cell(f"{cur}/{target}" if not done else "открыто", align="right"),
         ]
         for name, _, done, cur, target in items
     ]
     rich = InputRichMessage(
         blocks=[
-            InputRichBlockSectionHeading(text=f"Достижения · {unlocked}/{len(items)}", size=1),
+            InputRichBlockSectionHeading(text=f"🏆 Достижения · {unlocked}/{len(items)}", size=1),
             InputRichBlockTable(
                 cells=[[_cell("Цель", header=True), _cell("Статус", align="right", header=True)]] + table_rows,
                 is_bordered=True,
@@ -268,7 +268,7 @@ def badges_view(db, uid, today_iso):
         ]
     )
     fallback = (
-        f"<b>Достижения</b> · {unlocked}/{len(items)}\n\n"
+        f"🏆 <b>Достижения</b> · {unlocked}/{len(items)}\n\n"
         "<pre>"
         + "\n".join(
             f"{'✓' if done else '·'} {escape(name):<14} {cur}/{target}"
@@ -279,8 +279,8 @@ def badges_view(db, uid, today_iso):
     markup = InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="Блиц-квиз", callback_data="prog:quiz", style="primary"),
-                InlineKeyboardButton(text="Назад", callback_data="prog:home"),
+                InlineKeyboardButton(text="⚡ Блиц-квиз", callback_data="prog:quiz", style="primary"),
+                InlineKeyboardButton(text="↩ Назад", callback_data="prog:home"),
             ]
         ]
     )
@@ -291,8 +291,8 @@ def flashcard_view(db, uid, exclude_rowid=0):
     items = db.all_vocab(uid, limit=100)
     if not items:
         return (
-            "<b>Карточки</b>\n\nСначала сохраните хотя бы одно слово в словарь.",
-            InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Назад", callback_data="prog:home")]]),
+            "🃏 <b>Карточки</b>\n\nСначала сохраните хотя бы одно слово в словарь.",
+            InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="↩ Назад", callback_data="prog:home")]]),
         )
     pool = [item for item in items if item["rowid"] != exclude_rowid] or items
     card = random.choice(pool)
@@ -300,19 +300,19 @@ def flashcard_view(db, uid, exclude_rowid=0):
     answer_bits = [bit for bit in (card["translation"], card["sense"]) if bit]
     reveal = escape(" — ".join(answer_bits) if answer_bits else "Проверьте себя в словаре")
     text = (
-        "<b>Карточка из словаря</b>\n\n"
+        "🃏 <b>Карточка из словаря</b>\n\n"
         f"<b>{escape(card['display_word'])}</b> · {escape(level)}\n\n"
         f"<tg-spoiler>{reveal}</tg-spoiler>"
     )
     markup = InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="Помню", callback_data=f"prog:mark:1:{card['rowid']}", style="success"),
-                InlineKeyboardButton(text="Повторить", callback_data=f"prog:mark:0:{card['rowid']}", style="danger"),
+                InlineKeyboardButton(text="✅ Помню", callback_data=f"prog:mark:1:{card['rowid']}", style="success"),
+                InlineKeyboardButton(text="🔁 Повторить", callback_data=f"prog:mark:0:{card['rowid']}", style="danger"),
             ],
             [
-                InlineKeyboardButton(text="Дальше", callback_data=f"prog:flash:{card['rowid']}"),
-                InlineKeyboardButton(text="Прогресс", callback_data="prog:home"),
+                InlineKeyboardButton(text="➡️ Дальше", callback_data=f"prog:flash:{card['rowid']}"),
+                InlineKeyboardButton(text="📊 Прогресс", callback_data="prog:home"),
             ],
         ]
     )
@@ -330,7 +330,7 @@ def vocab_quiz_view(db, uid):
     random.shuffle(options)
     hint = target["translation"] or target["sense"] or "—"
     sense = f"\n<i>{escape(target['sense'])}</i>" if target["sense"] and target["sense"] != hint else ""
-    text = f"<b>Блиц-квиз</b>\n\nПодберите слово: <b>{escape(hint)}</b>{sense}"
+    text = f"⚡ <b>Блиц-квиз</b>\n\nПодберите слово: <b>{escape(hint)}</b>{sense}"
     buttons = [
         InlineKeyboardButton(
             text=opt["display_word"][:28],
@@ -340,5 +340,5 @@ def vocab_quiz_view(db, uid):
         for opt in options
     ]
     rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
-    rows.append([InlineKeyboardButton(text="Прогресс", callback_data="prog:home")])
+    rows.append([InlineKeyboardButton(text="📊 Прогресс", callback_data="prog:home")])
     return text, InlineKeyboardMarkup(inline_keyboard=rows)

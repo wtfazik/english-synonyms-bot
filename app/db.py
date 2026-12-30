@@ -379,4 +379,54 @@ class DB:
             "SELECT count(*), coalesce(avg(score),0), coalesce(max(score),0) FROM pronunciation_attempts WHERE user_id=?",
             (int(uid),)).fetchone()
         return int(row[0]),round(float(row[1]),1),int(row[2])
-
+    def cache_summary(self):
+        cards=int(self.conn.execute("SELECT count(*) FROM card_cache").fetchone()[0])
+        lexical=int(self.conn.execute("SELECT count(*) FROM lexical_cache").fetchone()[0])
+        audio_count,audio_bytes=self.audio_cache_stats()
+        sessions=int(self.conn.execute("SELECT count(*) FROM practice_sessions").fetchone()[0])
+        quizzes=int(self.conn.execute("SELECT count(*) FROM quizzes").fetchone()[0])
+        pron_rows=int(self.conn.execute("SELECT count(*) FROM pronunciation_attempts").fetchone()[0])
+        return {
+            "card_cache":cards,
+            "lexical_cache":lexical,
+            "audio_cache":audio_count,
+            "audio_bytes":audio_bytes,
+            "practice_sessions":sessions,
+            "quizzes":quizzes,
+            "pron_rows":pron_rows,
+        }
+    def clear_card_cache(self):
+        with self.conn:
+            cur=self.conn.execute("DELETE FROM card_cache")
+            return int(cur.rowcount or 0)
+    def clear_lexical_cache(self):
+        with self.conn:
+            cur=self.conn.execute("DELETE FROM lexical_cache")
+            return int(cur.rowcount or 0)
+    def cleanup_expired_sessions(self,now=None):
+        ts=time.time() if now is None else now
+        with self.conn:
+            q=self.conn.execute("DELETE FROM quizzes WHERE expires_at<=?",(ts,)).rowcount or 0
+            p=self.conn.execute("DELETE FROM practice_sessions WHERE expires_at<=?",(ts,)).rowcount or 0
+            c=self.conn.execute("DELETE FROM card_cache WHERE expires_at<=?",(ts,)).rowcount or 0
+            lex=self.conn.execute("DELETE FROM lexical_cache WHERE expires_at<=?",(ts,)).rowcount or 0
+            return int(q+p+c+lex)
+    def global_learning_stats(self,today_iso=None):
+        studied=int(self.conn.execute("SELECT count(*) FROM history").fetchone()[0])
+        saved=int(self.conn.execute("SELECT count(*) FROM vocab").fetchone()[0])
+        sent=int(self.conn.execute("SELECT count(*) FROM deliveries WHERE status='sent'").fetchone()[0])
+        q_row=self.conn.execute("SELECT count(*), coalesce(sum(correct),0) FROM quiz_results").fetchone()
+        p_row=self.conn.execute("SELECT count(*), coalesce(avg(score),0) FROM pronunciation_attempts").fetchone()
+        active_today=0
+        if today_iso:
+            active_today=int(self.conn.execute("SELECT count(DISTINCT user_id) FROM activity WHERE day=?",(today_iso,)).fetchone()[0])
+        return {
+            "studied":studied,
+            "saved":saved,
+            "sent":sent,
+            "quiz_answered":int(q_row[0]),
+            "quiz_correct":int(q_row[1]),
+            "pron_attempts":int(p_row[0]),
+            "pron_avg":round(float(p_row[1]),1),
+            "active_today":active_today,
+        }

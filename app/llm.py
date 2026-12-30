@@ -54,9 +54,10 @@ class ModelError(Exception):
 class Gemini:
     def __init__(self, config):
         self.config=config
-        self.lock=asyncio.Lock()
+        self._discover_lock=asyncio.Lock()
         self.keys=config.keys or ((config.key,) if config.key else ())
         self.key_until=[0.0]*len(self.keys)
+        self.key_model_until={}
         self.active_key=0
         self.model_until={}
         self._discovered_fallbacks=()
@@ -75,16 +76,29 @@ class Gemini:
         }
         self.client=httpx.AsyncClient(base_url="https://generativelanguage.googleapis.com/v1beta/",
             timeout=config.timeout, follow_redirects=False)
+    def _key_cooldown_for(self,index,model=None,now=None):
+        ts=time.monotonic() if now is None else now
+        auth_rem=self.key_until[index]-ts
+        model_rem=(self.key_model_until.get((index,model),0.0)-ts) if model else 0.0
+        return max(0.0,auth_rem,model_rem)
     def key_status(self):
         now=time.monotonic()
-        return [
-            {
+        items=[]
+        for idx in range(len(self.keys)):
+            auth_rem=max(0.0,self.key_until[idx]-now)
+            model_cd={
+                m:round(until-now)
+                for (k_idx,m),until in self.key_model_until.items()
+                if k_idx==idx and until>now
+            }
+            max_model_rem=max(model_cd.values(),default=0)
+            items.append({
                 "slot":idx+1,
                 "active":idx==self.active_key,
-                "cooldown_s":max(0,round(self.key_until[idx]-now)),
-            }
-            for idx in range(len(self.keys))
-        ]
+                "cooldown_s":max(round(auth_rem),max_model_rem),
+                "model_cooldowns":model_cd,
+            })
+        return items
     def fallback_models(self):
         primary=self.config.model.removeprefix("models/")
         configured=getattr(self.config,"fallback_models",()) or ()
@@ -146,7 +160,7 @@ class Gemini:
                     r=await self.client.get("models",params={"pageSize":100,**({"pageToken":page} if page else {})},
                         headers={"x-goog-api-key":self.keys[index]})
                     if r.status_code==429:
-                        self.key_until[index]=time.monotonic()+self.quota_cooldown(r)
+                        # Listing models shares a lightweight quota; avoid poisoning per-model generation slots.
                         self.stats["errors_429"]+=1
                         if len(self.keys)==1:
                             self.status(r)
@@ -174,11 +188,12 @@ class Gemini:
             raise ModelError("Не удалось получить список моделей.") from None
     async def _discover_fallbacks(self,primary):
         configured=getattr(self.config,"fallback_models",()) or ()
-        if self._discovered_at is None or time.monotonic()-self._discovered_at>3600:
-            try:
-                await self.models()
-            except ModelError:
-                pass
+        async with self._discover_lock:
+            if self._discovered_at is None or time.monotonic()-self._discovered_at>3600:
+                try:
+                    await self.models()
+                except ModelError:
+                    pass
         return pick_fallback_models(self._discovered_fallbacks,primary,configured)
     async def _call_model(self,model,body):
         last_response=None
@@ -188,7 +203,7 @@ class Gemini:
         attempts_budget=3 if len(self.keys)==1 else 2
         for offset in range(len(self.keys)):
             index=(self.active_key+offset)%len(self.keys)
-            if time.monotonic()<self.key_until[index]:
+            if self._key_cooldown_for(index,model)>0:
                 continue
             if tried_keys>0:
                 self.stats["failovers_key"]+=1
@@ -240,7 +255,7 @@ class Gemini:
             if r.status_code==429:
                 self.stats["errors_429"]+=1
                 self.stats["last_error"]=f"HTTP 429 ({model})"
-                self.key_until[index]=time.monotonic()+self.quota_cooldown(r)
+                self.key_model_until[(index,model)]=time.monotonic()+self.quota_cooldown(r)
                 if len(self.keys)==1:
                     self.status(r)
                 continue
@@ -250,6 +265,7 @@ class Gemini:
                 self.key_until[index]=time.monotonic()+3600
                 continue
             self.active_key=index
+            self.key_model_until.pop((index,model),None)
             self.stats["last_model"]=model
             self.stats["last_error"]=""
             return r,False,False
@@ -324,18 +340,16 @@ class Gemini:
         raise ModelError("Все настроенные ключи Gemini временно недоступны или достигли лимита. Ключи одного проекта делят квоту.")
     async def card(self,word,user,sense=None,correction=None):
         extra=f"\n{correction}" if correction else ""
-        async with self.lock:
-            for attempt in range(2):
-                raw=await self.raw(SYSTEM+extra+("\nСтрого соблюдай поля JSON." if attempt else ""),
-                    {"word":word,"sense":sense,"level":effective_level(user),"levels":user.get("levels",""),"topics":user["topics"]})
-                try:
-                    return parse_result(raw)
-                except ValueError:
-                    pass
+        for attempt in range(2):
+            raw=await self.raw(SYSTEM+extra+("\nСтрого соблюдай поля JSON." if attempt else ""),
+                {"word":word,"sense":sense,"level":effective_level(user),"levels":user.get("levels",""),"topics":user["topics"]})
+            try:
+                return parse_result(raw)
+            except ValueError:
+                pass
         raise ModelError("Модель дважды вернула некорректную карточку. Попробуйте уточнить слово.")
     async def candidates(self,user,exclude):
-        async with self.lock:
-            raw=await self.raw(DAILY,{"level":effective_level(user),"levels":user.get("levels",""),"topics":user["topics"],"exclude":exclude[-200:]})
+        raw=await self.raw(DAILY,{"level":effective_level(user),"levels":user.get("levels",""),"topics":user["topics"],"exclude":exclude[-200:]})
         try:
             words=json.loads(raw)["words"]
             if not isinstance(words,list) or not all(isinstance(w,str) and 0<len(w.strip())<=100 for w in words):

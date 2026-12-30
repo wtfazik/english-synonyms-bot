@@ -510,7 +510,8 @@ class DeepgramTTSTests(unittest.IsolatedAsyncioTestCase):
                 ),
             ))
             start_msg = [m for m in bot.sent if type(m).__name__ == "SendMessage" and m.chat_id == 42][-1]
-            self.assertIn("Доступ по приглашению", start_msg.text)
+            self.assertIn("Закрытый доступ", start_msg.text)
+            self.assertNotIn("7 человек", start_msg.text)
             start_btns = [b for row in start_msg.reply_markup.inline_keyboard for b in row]
             self.assertTrue(any(b.callback_data == "request" for b in start_btns))
             self.assertTrue(any(b.copy_text and b.copy_text.text == "42" for b in start_btns))

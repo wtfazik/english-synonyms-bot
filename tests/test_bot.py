@@ -247,7 +247,7 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         cards=[m for m in self.bot.sent if type(m).__name__=="SendMessage" and "Главное значение" in m.text]
         buttons=[b for row in cards[0].reply_markup.inline_keyboard for b in row]
         self.assertFalse(any("Проверить себя" in b.text for b in buttons))
-        self.assertTrue(any(b.copy_text and b.copy_text.text=="goal" for b in buttons))
+        self.assertFalse(any(b.copy_text is not None for b in buttons))
         self.assertTrue(any("В словарь" in b.text for b in buttons))
         self.assertTrue(any("Ошибка" in b.text for b in buttons))
     async def test_settings_validation(self):
