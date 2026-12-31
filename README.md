@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/avatar.png" width="112" height="112" alt="English Synonyms Bot logo">
+  <img src="./assets/avatar-animated.gif" width="160" height="160" alt="English Synonyms Bot logo">
 </p>
 
 <p align="center">
@@ -12,14 +12,14 @@
   <img src="https://img.shields.io/badge/aiogram-3.x-2dd4bf?style=flat-square" alt="aiogram 3.x">
   <img src="https://img.shields.io/badge/Pydantic-v2-f59e0b?style=flat-square" alt="Pydantic v2">
   <img src="https://img.shields.io/badge/SQLite-WAL-34d399?style=flat-square" alt="SQLite WAL">
-  <img src="https://img.shields.io/badge/Docker-non--root%20UID%2010001-60a5fa?style=flat-square&amp;logo=docker&amp;logoColor=white" alt="Docker non-root">
+  <img src="https://img.shields.io/badge/Docker-Compose-60a5fa?style=flat-square&amp;logo=docker&amp;logoColor=white" alt="Docker Compose">
   <img src="https://img.shields.io/badge/License-MIT-94a3b8?style=flat-square" alt="MIT License">
 </p>
 
 <p align="center">
   <strong>Learn the difference between English words, one Telegram card at a time.</strong><br>
-  A personal portfolio project for Russian-speaking learners, built with Python and deployed with Docker.<br>
-  <a href="#what-the-bot-does">Features</a> · <a href="#a-card-at-a-glance">Example card</a> · <a href="#run-your-own-bot">Quick start</a> · <a href="docs/SETUP_RU.md">Инструкция на русском</a>
+  A personal project by Azizbek Yaxyoxonov, created to make English vocabulary practice part of everyday life.<br>
+  <a href="#what-the-bot-does">Features</a> · <a href="#a-card-at-a-glance">Example card</a> · <a href="#running-the-project">Setup</a> · <a href="docs/SETUP_RU.md">Инструкция на русском</a>
 </p>
 
 ## What the bot does
@@ -33,30 +33,30 @@ Send a Russian or English word, such as <code>цель</code> or <code>hot</code
 - **Listen and speak.** With Deepgram configured, play English audio at a slower pace and practise a phrase by sending a short voice message.
 - **Look things up.** Open dictionary definitions, IPA, examples, and grammar checks from the chat.
 
-The running instance uses private access by request through <code>/start</code>. You can also deploy your own instance using the instructions below.
+I use the bot with a small private group. Access to the running instance is approved through <code>/start</code>.
 
 ## A card at a glance
 
 An illustrative, shortened card for <strong>«цель»</strong> looks like this. Actual wording and available words depend on the model and your selected levels.
 
 > 📚 **ЦЕЛЬ**  
-> A result you want to achieve
+> Результат, которого вы хотите достичь
 >
-> ⭐ **goal** — a result you work towards  
+> ⭐ **goal** — результат, к которому вы стремитесь  
 > *My goal is to improve my English.*  
 > Моя цель — улучшить английский.
 >
-> **aim** — an intention or something you hope to achieve  
+> **aim** — намерение, то, чего вы хотите добиться  
 > *Our aim is to make learning easier.*  
 > Наша цель — сделать обучение проще.
 >
-> **target** — a specific result, often a number  
+> **target** — конкретный результат, часто выраженный числом  
 > *We met our sales target.*  
 > Мы достигли планового объёма продаж.
 >
-> 💡 Use **goal** for a general result. Use **target** when you mean a measurable result.
+> 💡 **Goal** подходит для общей цели, **target** — для измеримого результата.
 >
-> ⚠️ These words overlap, but their grammar and usual contexts differ.
+> ⚠️ Эти слова близки по смыслу, но отличаются употреблением и грамматикой.
 
 Cards can include approximate CEFR labels, practice sentences for your selected levels, other common meanings, and buttons for review or audio. Level labels depend on the meaning.
 
@@ -68,7 +68,7 @@ The animation illustrates the learning flow. The current Telegram interface can 
 
 ## Why I built it
 
-I wanted a vocabulary tool for myself and people close to me that explains why similar English words behave differently. This repository presents the implementation as a portfolio project, including the user experience, API integrations, deployment, and the limits found during evaluation.
+I built this bot for myself and people close to me. Looking up a translation was easy; understanding when to use each alternative took more work. The bot brings those distinctions, examples, and short practice sessions into a conversation I can return to each day.\n\nThis repository documents the project I designed and maintain, from the Telegram experience to the generation pipeline and deployment. It also records what I tested and where the results still need improvement.
 
 <table>
   <tr>
@@ -93,7 +93,7 @@ I wanted a vocabulary tool for myself and people close to me that explains why s
   </tr>
 </table>
 
-## How it works
+## Inside the project
 
 <p align="center">
   <img src="./assets/architecture.svg" width="100%" alt="Animated architecture showing Telegram, Gemini, dictionary checks, Deepgram, and SQLite">
@@ -112,88 +112,16 @@ A Telegram message reaches the aiogram dispatcher. Gemini generates structured c
 
 Source data and service terms are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## Run your own bot
+## Running the project
 
-You need Python 3.12+, a Telegram bot token from [@BotFather](https://t.me/BotFather), a numeric Telegram admin ID, and a Google AI Studio API key with access to a text model.
+The application requires Python 3.12+, a Telegram bot token, a numeric admin ID, and a Gemini API key. Audio practice uses an optional Deepgram integration.
 
-### 1. Download and configure
+1. Clone this repository and install the packages from <code>requirements.lock</code> in a virtual environment.
+2. Copy <code>.env.example</code> to <code>.env</code> and fill in the Telegram token, admin ID, Gemini key, and model. Set <code>ALLOW_EXTERNAL_AI=true</code> to enable generation.
+3. Run <code>python -m app.bot</code> using that virtual environment.
+4. Open the bot in Telegram, send <code>/start</code>, select your levels, and try a word.
 
-~~~bash
-git clone https://github.com/wtfazik/english-synonyms-bot.git
-cd english-synonyms-bot
-~~~
-
-Copy <code>.env.example</code> to <code>.env</code> in your editor, then fill in these fields. Keep an existing configuration file if you already have one.
-
-~~~dotenv
-TELEGRAM_BOT_TOKEN=YOUR_BOTFATHER_TOKEN
-ADMIN_IDS=YOUR_NUMERIC_TELEGRAM_ID
-GEMINI_API_KEY_1=YOUR_GOOGLE_AI_STUDIO_KEY
-GEMINI_MODEL=YOUR_AVAILABLE_TEXT_MODEL_ID
-ALLOW_EXTERNAL_AI=true
-~~~
-
-<code>ALLOW_EXTERNAL_AI=true</code> enables sending learning queries to Google. Audio needs an optional <code>DEEPGRAM_API_KEY_1</code>. Merriam-Webster keys are optional too. See [.env.example](.env.example) for all options and [the Russian setup guide](docs/SETUP_RU.md) for details.
-
-### 2. Install and start
-
-<details open>
-<summary><strong>Windows · PowerShell</strong></summary>
-
-~~~powershell
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.lock
-.venv\Scripts\python -m app.cli models
-.venv\Scripts\python -m app.bot
-~~~
-
-</details>
-
-<details>
-<summary><strong>Linux / macOS</strong></summary>
-
-~~~bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.lock
-.venv/bin/python -m app.cli models
-.venv/bin/python -m app.bot
-~~~
-
-</details>
-
-The <code>models</code> command lists available model IDs. It does not confirm remaining quota or price. If you need your Telegram ID, run <code>app.cli identify</code> using the same Python interpreter and send your bot <code>/start</code> while its main process is stopped.
-
-### 3. Open Telegram
-
-Send <code>/start</code>, choose your CEFR levels, then send a word. Use <code>/settings</code> to choose your timezone and delivery time. The administrator can approve another person's request with <code>/allow ID</code>.
-
-Run one polling instance per Telegram token. A local terminal must remain running for local delivery.
-
-<details>
-<summary><strong>Deploy with Docker Compose</strong></summary>
-
-Set <code>BACKUP_HOST_DIR</code> in <code>.env</code> to an absolute host directory for backups. Create it before starting and give container UID <code>10001</code> write access. For example, on a Linux host:
-
-~~~bash
-sudo install -d -m 700 -o 10001 -g 10001 /srv/english-synonyms/backups
-~~~
-
-~~~dotenv
-BACKUP_HOST_DIR=/srv/english-synonyms/backups
-~~~
-
-Then run:
-
-~~~bash
-docker compose config --quiet
-docker compose up -d --build
-docker compose ps
-docker compose logs --tail 50 bot
-~~~
-
-The bot uses long polling and needs outbound internet access. Its SQLite database lives in a persistent Docker volume. Backups are written to the selected host directory. Keep that volume when updating the container.
-
-</details>
+Step-by-step commands for local setup and Docker deployment are in the [setup guide](docs/SETUP_RU.md). All available configuration fields are listed in [.env.example](.env.example).
 
 ## Everyday commands
 
@@ -210,7 +138,7 @@ The bot uses long polling and needs outbound internet access. Its SQLite databas
 | <code>/help</code> | Open interactive help |
 | <code>/admin</code> | Manage access, service status, and settings as an administrator |
 
-## Reliability, privacy, and measured limits
+## What I tested
 
 <p align="center">
   <img src="./assets/security-eval.svg" width="100%" alt="Animated overview of security controls and the 200-word evaluation">
@@ -218,9 +146,9 @@ The bot uses long polling and needs outbound internet access. Its SQLite databas
 
 - **Generated text needs judgement.** In the documented 200-word evaluation, 193 responses passed structural validation within the allowed attempts. Manual review still found incorrect synonym choices. Read the findings in [EVALUATION_RU.md](docs/EVALUATION_RU.md).
 - **External services process learning content.** Queries reach Google and enabled lexical services. With voice practice enabled, voice audio is sent to Deepgram. The application handles recordings in memory instead of saving local audio files. The speech score estimates intelligibility and does not provide phoneme-level acoustic assessment.
-- **Secrets and user data stay outside Git.** Environment files, runtime key stores, databases, and backups are excluded. Containers run as UID 10001. Report security issues using [SECURITY.md](SECURITY.md).
+- **Secrets and user data stay outside Git.** Environment files, runtime key stores, databases, and backups are excluded. Report security issues using [SECURITY.md](SECURITY.md).
 - **Availability depends on providers.** Retries and fallback keys help with temporary failures. They cannot remove shared quotas or guarantee continuous service.
-- **Running costs depend on your setup.** API providers set their own pricing and quotas. Server hosting is paid separately. Optional integrations can add charges.
+
 
 <details>
 <summary><strong>Tests and code navigation</strong></summary>
