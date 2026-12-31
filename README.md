@@ -68,30 +68,25 @@ The animation illustrates the learning flow. The current Telegram interface can 
 
 ## Why I built it
 
-I built this bot for myself and people close to me. Looking up a translation was easy; understanding when to use each alternative took more work. The bot brings those distinctions, examples, and short practice sessions into a conversation I can return to each day.\n\nThis repository documents the project I designed and maintain, from the Telegram experience to the generation pipeline and deployment. It also records what I tested and where the results still need improvement.
+I built this bot for myself and people close to me. Looking up a translation was easy; understanding when to use each alternative took more work. The bot brings those distinctions, examples, and short practice sessions into a conversation I can return to each day.
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>Handling API failures</h3>
-      <p>Gemini requests use bounded retries, key/model cooldowns, and fallback models. Per-user queues keep rapid messages manageable. Keys belonging to the same Google project share its quota.</p>
-    </td>
-    <td width="50%" valign="top">
-      <h3>Checking generated content</h3>
-      <p>Pydantic validates the response structure. Local CEFR profiles and dictionary services provide additional checks. English meanings, translations, and examples can still be wrong.</p>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>Voice practice</h3>
-      <p>Deepgram Aura-2 generates audio, while Nova-3 transcribes short voice notes. The practice score compares words and phonetic similarity to estimate intelligibility.</p>
-    </td>
-    <td width="50%" valign="top">
-      <h3>Running a private service</h3>
-      <p>Access is approved by Telegram user ID. SQLite stores settings and progress. Docker provides a non-root runtime, health checks, persistent storage, and daily database snapshots.</p>
-    </td>
-  </tr>
-</table>
+This repository documents the project I designed and maintain, from the Telegram experience to the generation pipeline and deployment. It also records what I tested and where the results still need improvement.
+
+### Handling API failures
+
+Gemini requests use bounded retries, key/model cooldowns, and fallback models. Per-user queues keep rapid messages manageable. Keys belonging to the same Google project share its quota.
+
+### Checking generated content
+
+Pydantic validates the response structure. Local CEFR profiles and dictionary services provide additional checks. English meanings, translations, and examples can still be wrong.
+
+### Voice practice
+
+Deepgram Aura-2 generates audio, while Nova-3 transcribes short voice notes. The practice score compares words and phonetic similarity to estimate intelligibility.
+
+### Running a private service
+
+Access is approved by Telegram user ID. SQLite stores settings and progress. Docker provides a non-root runtime, health checks, persistent storage, and daily database snapshots.
 
 ## Inside the project
 
