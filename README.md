@@ -144,6 +144,14 @@ Step-by-step commands for local setup and Docker deployment are in the [setup gu
 - **Secrets and user data stay outside Git.** Environment files, runtime key stores, databases, and backups are excluded. Report security issues using [SECURITY.md](SECURITY.md).
 - **Availability depends on providers.** Retries and fallback keys help with temporary failures. They cannot remove shared quotas or guarantee continuous service.
 
+## Who uses this and why it matters
+
+I built and run this bot for a small private group of Russian-speaking English learners (A1–C2) and opened the repository under the MIT licence on 31 December 2026 so others can self-host or study it:
+
+- **For learners and self-hosters:** a single Docker Compose stack turns Telegram into a daily synonym trainer with context-separated alternatives, offline CEFR-J and Octanove level checks, optional dictionary lookups, `0.80×` Deepgram Aura-2 audio, RAM-only Nova-3 voice practice, `/vocab`, and `/progress` drills.
+- **For Python and LLM developers:** a reusable reference for `(key, model)`-scoped Gemini rotation across 6 key slots without a global lock, partial-outage SQLite cache guards, strict Pydantic v2 contracts (`extra="forbid"`), `0600` runtime key handling, non-root Docker (`UID 10001`), and 108 offline mocked tests across Ubuntu, Windows, and Docker CI.
+
+I am the primary maintainer (`wtfazik`). I operate a live instance with automated `main`-branch deployment, health checks, and daily backups, and I maintain the repository through CI, dependency updates, and issue triage. This is an early-stage independent project without broad external adoption yet; bug reports and pull requests are welcome via [Issues](https://github.com/wtfazik/english-synonyms-bot/issues) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 <details>
 <summary><strong>Tests and code navigation</strong></summary>
