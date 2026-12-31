@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="./assets/hero.svg" width="100%" alt="english-synonyms-bot — Animated Portfolio Banner">
+  <img src="./assets/avatar.png" width="112" height="112" alt="English Synonyms Bot logo">
+</p>
+
+<p align="center">
+  <img src="./assets/hero.svg" width="100%" alt="English Synonyms Bot — animated project banner">
 </p>
 
 <p align="center">
@@ -13,194 +17,235 @@
 </p>
 
 <p align="center">
-  <strong>Production-hardened Telegram bot for Russian speakers learning English synonyms with context, CEFR verification, voice pronunciation checks, and security-by-design architecture.</strong><br>
-  <sub>Built as a live, self-hosted portfolio project · Russian docs: <a href="docs/SETUP_RU.md">SETUP_RU.md</a> · <a href="docs/EVALUATION_RU.md">EVALUATION_RU.md</a> · <a href="CHANGELOG.md">CHANGELOG.md</a></sub>
+  <strong>Learn the difference between English words, one Telegram card at a time.</strong><br>
+  A personal portfolio project for Russian-speaking learners, built with Python and deployed with Docker.<br>
+  <a href="#what-the-bot-does">Features</a> · <a href="#a-card-at-a-glance">Example card</a> · <a href="#run-your-own-bot">Quick start</a> · <a href="docs/SETUP_RU.md">Инструкция на русском</a>
 </p>
 
----
+## What the bot does
 
-## Interactive Preview
+Send a Russian or English word, such as <code>цель</code> or <code>hot</code>. The bot builds a study card with Russian explanations, English alternatives, examples, and the contexts where each word fits.
+
+- **Learn in context.** Compare meanings, register, and intensity, with approximate CEFR levels and translations.
+- **Choose your levels.** Select several levels, such as B1 and C1, and adjust them later.
+- **Build a daily habit.** Receive three new words a day by default, with your own time, timezone, topics, and translation preferences.
+- **Practise and review.** Use card quizzes, a personal vocabulary list, flashcards, and a progress page with streaks and XP.
+- **Listen and speak.** With Deepgram configured, play English audio at a slower pace and practise a phrase by sending a short voice message.
+- **Look things up.** Open dictionary definitions, IPA, examples, and grammar checks from the chat.
+
+The running instance uses private access by request through <code>/start</code>. You can also deploy your own instance using the instructions below.
+
+## A card at a glance
+
+An illustrative, shortened card for <strong>«цель»</strong> looks like this. Actual wording and available words depend on the model and your selected levels.
+
+> 📚 **ЦЕЛЬ**  
+> A result you want to achieve
+>
+> ⭐ **goal** — a result you work towards  
+> *My goal is to improve my English.*  
+> Моя цель — улучшить английский.
+>
+> **aim** — an intention or something you hope to achieve  
+> *Our aim is to make learning easier.*  
+> Наша цель — сделать обучение проще.
+>
+> **target** — a specific result, often a number  
+> *We met our sales target.*  
+> Мы достигли планового объёма продаж.
+>
+> 💡 Use **goal** for a general result. Use **target** when you mean a measurable result.
+>
+> ⚠️ These words overlap, but their grammar and usual contexts differ.
+
+Cards can include approximate CEFR labels, practice sentences for your selected levels, other common meanings, and buttons for review or audio. Level labels depend on the meaning.
 
 <p align="center">
-  <img src="./assets/demo.svg" width="100%" alt="Animated demo showing streaming draft, verified synonym card, inline controls, and Nova-3 pronunciation check">
+  <img src="./assets/demo.svg" width="100%" alt="Animated illustration of a vocabulary card, inline controls, and voice practice">
 </p>
 
----
+The animation illustrates the learning flow. The current Telegram interface can vary by client and enabled integrations.
 
-## Engineering Highlights
+## Why I built it
+
+I wanted a vocabulary tool for myself and people close to me that explains why similar English words behave differently. This repository presents the implementation as a portfolio project, including the user experience, API integrations, deployment, and the limits found during evaluation.
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>Resilient Multi-Key AI</h3>
-      <ul>
-        <li>Up to <strong>6 Gemini API key slots</strong> with automatic rotation on <code>429</code>, <code>401</code>, <code>403</code>, and transient <code>5xx</code>/timeouts.</li>
-        <li>Cooldowns scoped to <code>(key, model)</code> so a quota limit on the primary model never disables that key on fallback models.</li>
-        <li>No global generation lock — concurrent learners and the daily scheduler run in parallel.</li>
-      </ul>
+      <h3>Handling API failures</h3>
+      <p>Gemini requests use bounded retries, key/model cooldowns, and fallback models. Per-user queues keep rapid messages manageable. Keys belonging to the same Google project share its quota.</p>
     </td>
     <td width="50%" valign="top">
-      <h3>Lexical Verification Layer</h3>
-      <ul>
-        <li>Offline <strong>CEFR-J v1.5</strong> + <strong>Octanove C1/C2</strong> CSV lookup verifies approximate LLM level labels without network calls.</li>
-        <li>Fail-soft cross-checks via <strong>FreeDictionaryAPI</strong>, <strong>dictionaryapi.dev</strong>, <strong>Datamuse</strong> (exact headword frequency), <strong>Tatoeba</strong>, <strong>LanguageTool</strong>, and optional <strong>Merriam-Webster v3</strong>.</li>
-        <li>Partial-outage guards prevent <code>503</code>/<code>429</code> hiccups from poisoning SQLite caches.</li>
-      </ul>
+      <h3>Checking generated content</h3>
+      <p>Pydantic validates the response structure. Local CEFR profiles and dictionary services provide additional checks. English meanings, translations, and examples can still be wrong.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>Audio &amp; Voice Practice</h3>
-      <ul>
-        <li><strong>Deepgram Aura-2 TTS</strong> with default <code>0.80×</code> learner pace, instant <code>1.00×</code> toggle, and MP3/<code>file_id</code> SQLite caching.</li>
-        <li><strong>Deepgram Nova-3 STT</strong> scores spoken voice notes <code>0–100</code> with word-by-word alignment, phonetic hints, and WPM pace feedback — deliberately <em>without</em> keyterm biasing.</li>
-        <li><em>Honest limit:</em> STT measures intelligibility/alignment, not phoneme-level acoustic scoring.</li>
-      </ul>
+      <h3>Voice practice</h3>
+      <p>Deepgram Aura-2 generates audio, while Nova-3 transcribes short voice notes. The practice score compares words and phonetic similarity to estimate intelligibility.</p>
     </td>
     <td width="50%" valign="top">
-      <h3>Retention &amp; Admin Console</h3>
-      <ul>
-        <li>In-card self-check mini-quizzes, <code>/vocab</code> personal dictionary, and <code>/progress</code> hub (XP, ranks, streaks, flashcards, blitz quiz, badges).</li>
-        <li>Role-aware interactive <code>/help</code> hides admin docs and key hints from regular learners.</li>
-        <li>Inline <code>/admin</code> dashboard: live API health probe, Gemini &amp; Deepgram metrics, MW probe, safe cache cleanup, <code>/dgkey</code>, <code>/mwkey</code>, and <code>/broadcast</code>.</li>
-      </ul>
+      <h3>Running a private service</h3>
+      <p>Access is approved by Telegram user ID. SQLite stores settings and progress. Docker provides a non-root runtime, health checks, persistent storage, and daily database snapshots.</p>
     </td>
   </tr>
 </table>
 
----
-
-## System Architecture
+## How it works
 
 <p align="center">
-  <img src="./assets/architecture.svg" width="100%" alt="Animated architecture pipeline showing Telegram dispatcher, Gemini failover, fail-soft dictionaries, Deepgram audio, and SQLite WAL">
+  <img src="./assets/architecture.svg" width="100%" alt="Animated architecture showing Telegram, Gemini, dictionary checks, Deepgram, and SQLite">
 </p>
 
----
+A Telegram message reaches the aiogram dispatcher. Gemini generates structured card data, which is validated and formatted for Telegram. Dictionary integrations add lexical information where available. SQLite stores settings, vocabulary, progress, and delivery records. Deepgram powers the optional audio features.
 
-## Security & Honest Evaluation
-
-<p align="center">
-  <img src="./assets/security-eval.svg" width="100%" alt="Security-by-design controls and honest 200-word benchmark">
-</p>
-
-I built this bot with the same security mindset I bring to my **cybersecurity and penetration testing** studies:
-- **Zero-secret repository:** Full `git log` scanned (`0` keys, tokens, or private keys); `.env`, databases, backups, and `*.heartbeat` files excluded in both `.gitignore` and `.dockerignore`.
-- **Least-privilege runtime:** Containers run as non-root `UID 10001`; admin runtime key messages (`/dgkey`, `/mwkey`) auto-delete and persist in `0600` files outside Git and backups.
-- **No blind trust in LLMs:** Prompt-injection isolation (`app/prompts.py`), strict Pydantic v2 validation (`extra="forbid"`, duplicate JSON key rejection), HTML output escaping, and explicit accuracy caveats in [`docs/EVALUATION_RU.md`](docs/EVALUATION_RU.md).
-- **Privacy by default:** Telegram IDs and tokens never leave to third-party lexical APIs; `/practice` voice recordings stay strictly in memory (`io.BytesIO`) and are never written to disk.
-
----
-
-<details>
-<summary><strong>Explore Module Map</strong></summary>
-
-<br>
-
-| Module | Responsibility |
+| Part | Implementation |
 |---|---|
-| [`app/bot.py`](app/bot.py) | `aiogram` 3 dispatcher, handlers, global `@dp.error()`, per-user queue, voice flow, polling heartbeat |
-| [`app/llm.py`](app/llm.py) | Async Gemini REST client with 6 key slots, `(key, model)` cooldowns, and fallback model discovery |
-| [`app/schema.py`](app/schema.py) & [`app/prompts.py`](app/prompts.py) | Strict Pydantic v2 contracts and prompt-injection-isolated system prompts |
-| [`app/lexicon.py`](app/lexicon.py) & [`app/cefr.py`](app/cefr.py) | FreeDictionaryAPI, `dictionaryapi.dev`, Datamuse, Tatoeba, LanguageTool, and offline CEFR-J/Octanove profiles |
-| [`app/mw.py`](app/mw.py) | Optional Merriam-Webster v3 client with markup cleanup, SQLite cache, live probe, and `0600` store |
-| [`app/tts.py`](app/tts.py) & [`app/pronunciation.py`](app/pronunciation.py) | Deepgram Aura-2 TTS + Nova-3 STT failover and deterministic `0–100` intelligibility scorer |
-| [`app/cards.py`](app/cards.py) & [`app/render.py`](app/render.py) | Safe HTML renderer, card caching, streak calculation, and inline keyboard builders |
-| [`app/progress.py`](app/progress.py), [`app/admin_ui.py`](app/admin_ui.py), [`app/help_ui.py`](app/help_ui.py) | Native RichMessage + HTML fallback views for learners, admins, and interactive `/help` |
-| [`app/db.py`](app/db.py), [`app/lock.py`](app/lock.py), [`app/scheduler.py`](app/scheduler.py) | SQLite WAL storage, OS single-instance lock, and timezone-aware daily delivery |
-| [`app/backup.py`](app/backup.py), [`app/health.py`](app/health.py), [`app/cli.py`](app/cli.py) | Online SQLite snapshots (`0600`, 14d retention), integrity/heartbeat healthcheck, and setup/eval CLI |
+| Telegram interface | Python 3.12+, aiogram 3.x |
+| Card generation | Gemini REST API through httpx, Pydantic v2 |
+| Lexical information | CEFR-J / Octanove profiles, dictionary APIs, Datamuse, Tatoeba, LanguageTool |
+| Optional services | Deepgram audio and speech recognition, Merriam-Webster Dictionary / Thesaurus |
+| Storage and delivery | SQLite WAL, timezone-aware daily scheduler |
+| Deployment | Docker Compose, non-root user, health checks, daily SQLite backups |
+
+Source data and service terms are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Run your own bot
+
+You need Python 3.12+, a Telegram bot token from [@BotFather](https://t.me/BotFather), a numeric Telegram admin ID, and a Google AI Studio API key with access to a text model.
+
+### 1. Download and configure
+
+~~~bash
+git clone https://github.com/wtfazik/english-synonyms-bot.git
+cd english-synonyms-bot
+~~~
+
+Copy <code>.env.example</code> to <code>.env</code> in your editor, then fill in these fields. Keep an existing configuration file if you already have one.
+
+~~~dotenv
+TELEGRAM_BOT_TOKEN=YOUR_BOTFATHER_TOKEN
+ADMIN_IDS=YOUR_NUMERIC_TELEGRAM_ID
+GEMINI_API_KEY_1=YOUR_GOOGLE_AI_STUDIO_KEY
+GEMINI_MODEL=YOUR_AVAILABLE_TEXT_MODEL_ID
+ALLOW_EXTERNAL_AI=true
+~~~
+
+<code>ALLOW_EXTERNAL_AI=true</code> enables sending learning queries to Google. Audio needs an optional <code>DEEPGRAM_API_KEY_1</code>. Merriam-Webster keys are optional too. See [.env.example](.env.example) for all options and [the Russian setup guide](docs/SETUP_RU.md) for details.
+
+### 2. Install and start
+
+<details open>
+<summary><strong>Windows · PowerShell</strong></summary>
+
+~~~powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.lock
+.venv\Scripts\python -m app.cli models
+.venv\Scripts\python -m app.bot
+~~~
 
 </details>
 
 <details>
-<summary><strong>Bot Command Reference</strong></summary>
+<summary><strong>Linux / macOS</strong></summary>
 
-<br>
-
-| Command | Role | Description |
-|---|---|---|
-| `/start` | All | Submit access request (closed by default) or select CEFR levels |
-| `/help` | Users | Role-aware interactive help center |
-| `/say <phrase>` | Users | Synthesize English audio (`0.80×` / `1.00×`) |
-| `/practice <phrase>` | Users | Voice pronunciation check (`0–100`, `1–20s`, RAM-only) |
-| `/define <word>` | Users | Dictionary definitions, IPA, frequency, synonyms & antonyms |
-| `/vocab` | Users | Personal saved dictionary with pagination |
-| `/progress` | Users | XP, streak, badges, flashcards, blitz quiz & speech average |
-| `/check <text>` | Users | Grammar/spelling check via LanguageTool (`10/min` cap) |
-| `/settings`, `/levels`, `/level`, `/timezone`, `/time`, `/topics`, `/translation`, `/count`, `/daily`, `/id` | Users | Personal learning preferences & daily scheduler setup |
-| `/admin`, `/stats`, `/health`, `/requests`, `/users`, `/user`, `/history`, `/allow`, `/revoke`, `/pause`, `/resume`, `/feedback`, `/dgkey`, `/mwkey`, `/broadcast` | Admins | Management console, API probes, runtime keys & announcements |
-
-</details>
-
-<details>
-<summary><strong>Quick Start (Local &amp; Docker Compose)</strong></summary>
-
-<br>
-
-**Local (Python 3.12+)**
-
-```bash
+~~~bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.lock
-cp .env.example .env
-python -m app.cli identify   # discover your Telegram ID (stop main bot first)
-python -m app.cli models     # list Gemini models available to your key
-python -m app.bot
-```
+.venv/bin/python -m app.cli models
+.venv/bin/python -m app.bot
+~~~
 
-On Windows (PowerShell), use `.venv\Scripts\python` and `Copy-Item .env.example .env`. Never run two polling instances with the same `TELEGRAM_BOT_TOKEN`.
+</details>
 
-**Docker Compose**
+The <code>models</code> command lists available model IDs. It does not confirm remaining quota or price. If you need your Telegram ID, run <code>app.cli identify</code> using the same Python interpreter and send your bot <code>/start</code> while its main process is stopped.
 
-```bash
-# Set BACKUP_HOST_DIR=./backups in .env (or your preferred host path)
+### 3. Open Telegram
+
+Send <code>/start</code>, choose your CEFR levels, then send a word. Use <code>/settings</code> to choose your timezone and delivery time. The administrator can approve another person's request with <code>/allow ID</code>.
+
+Run one polling instance per Telegram token. A local terminal must remain running for local delivery.
+
+<details>
+<summary><strong>Deploy with Docker Compose</strong></summary>
+
+Set <code>BACKUP_HOST_DIR</code> in <code>.env</code> to an absolute host directory for backups. Create it before starting and give container UID <code>10001</code> write access. For example, on a Linux host:
+
+~~~bash
+sudo install -d -m 700 -o 10001 -g 10001 /srv/english-synonyms/backups
+~~~
+
+~~~dotenv
+BACKUP_HOST_DIR=/srv/english-synonyms/backups
+~~~
+
+Then run:
+
+~~~bash
 docker compose config --quiet
 docker compose up -d --build
-docker inspect --format '{{.State.Status}}:{{.State.Health.Status}}' $(docker compose ps -q bot)
-```
+docker compose ps
+docker compose logs --tail 50 bot
+~~~
+
+The bot uses long polling and needs outbound internet access. Its SQLite database lives in a persistent Docker volume. Backups are written to the selected host directory. Keep that volume when updating the container.
 
 </details>
 
+## Everyday commands
+
+| Command | Use |
+|---|---|
+| Send a word | Get a card for a Russian or English word |
+| <code>/levels</code>, <code>/settings</code> | Choose what you learn and when |
+| <code>/daily on</code> / <code>/daily off</code> | Enable or pause daily words |
+| <code>/define word</code> | Read dictionary information |
+| <code>/say phrase</code> | Listen to a phrase, when audio is configured |
+| <code>/practice phrase</code> | Practise a phrase with a voice message |
+| <code>/vocab</code>, <code>/progress</code> | Review saved words and learning progress |
+| <code>/check text</code> | Request a grammar and spelling check |
+| <code>/help</code> | Open interactive help |
+| <code>/admin</code> | Manage access, service status, and settings as an administrator |
+
+## Reliability, privacy, and measured limits
+
+<p align="center">
+  <img src="./assets/security-eval.svg" width="100%" alt="Animated overview of security controls and the 200-word evaluation">
+</p>
+
+- **Generated text needs judgement.** In the documented 200-word evaluation, 193 responses passed structural validation within the allowed attempts. Manual review still found incorrect synonym choices. Read the findings in [EVALUATION_RU.md](docs/EVALUATION_RU.md).
+- **External services process learning content.** Queries reach Google and enabled lexical services. With voice practice enabled, voice audio is sent to Deepgram. The application handles recordings in memory instead of saving local audio files. The speech score estimates intelligibility and does not provide phoneme-level acoustic assessment.
+- **Secrets and user data stay outside Git.** Environment files, runtime key stores, databases, and backups are excluded. Containers run as UID 10001. Report security issues using [SECURITY.md](SECURITY.md).
+- **Availability depends on providers.** Retries and fallback keys help with temporary failures. They cannot remove shared quotas or guarantee continuous service.
+- **Running costs depend on your setup.** API providers set their own pricing and quotas. Server hosting is paid separately. Optional integrations can add charges.
+
 <details>
-<summary><strong>Environment Variables</strong></summary>
+<summary><strong>Tests and code navigation</strong></summary>
 
-<br>
+The current suite contains 108 offline tests using mocked HTTP and Telegram transports.
 
-| Variable | Required | Default | Purpose |
-|---|---|---|---|
-| `TELEGRAM_BOT_TOKEN` | Yes | — | Bot token from `@BotFather` |
-| `ADMIN_IDS` | Yes | — | Comma-separated numeric Telegram IDs |
-| `GEMINI_API_KEY_1..6` | Yes* | — | Google AI Studio key slot(s) (*or legacy `GEMINI_API_KEY`) |
-| `GEMINI_ACTIVE_KEY_INDEX` | No | `1` | Starting key slot (`1`–`6`) |
-| `GEMINI_MODEL` | Yes | — | Primary model ID (without `models/`) |
-| `GEMINI_FALLBACK_MODELS` | No | — | Optional comma-separated fallback models |
-| `ALLOW_EXTERNAL_AI` | Yes | `false` | Must be `true` to send queries to Gemini |
-| `DATABASE_PATH` | No | `data/bot.sqlite3` | SQLite WAL file path |
-| `REQUEST_COOLDOWN_SECONDS` | No | `15` | Per-user request spacing |
-| `MODEL_TIMEOUT_SECONDS` | No | `90` | Gemini request timeout |
-| `DEEPGRAM_API_KEY_1..6` | No | — | Optional Aura-2 TTS / Nova-3 STT keys (also via `/dgkey`) |
-| `DEEPGRAM_MODEL` / `DEEPGRAM_SPEED` | No | `aura-2-athena-en` / `0.80` | Voice preset and learner pace (`0.7`–`1.5` or `default`) |
-| `MERRIAM_WEBSTER_DICT_KEY` / `MERRIAM_WEBSTER_THES_KEY` | No | — | Optional MW v3 non-commercial keys (also via `/mwkey`) |
-| `BACKUP_HOST_DIR` | No | `/data/english-synonyms/backups` | Docker host directory mounted to `/app/backups` |
-| `HEARTBEAT_REQUIRED` | No | `false` | Require `<db>.heartbeat` freshness in `app.health` |
-
-</details>
-
-<details>
-<summary><strong>Testing &amp; CI Pipeline</strong></summary>
-
-<br>
-
-All **108** tests run offline with mocked HTTP and Telegram transports — zero API keys required:
-
-```bash
+~~~bash
 python -m unittest discover -s tests -q
 python -m pip check
 python -m compileall -q app scripts tests
 ruff check app scripts tests
-```
+~~~
 
-GitHub Actions ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) validates every push across `ubuntu-latest` and `windows-latest`: dependency integrity, bytecode compilation, 108 unit & role-based E2E tests, tracked-file secret hygiene, `ruff`, and clean Docker image build.
+GitHub Actions runs tests on Ubuntu and Windows, checks lint and tracked-file hygiene, and builds the Docker image.
+
+| Files | Responsibility |
+|---|---|
+| <code>app/bot.py</code>, <code>app/cards.py</code>, <code>app/render.py</code> | Telegram handlers and vocabulary cards |
+| <code>app/llm.py</code>, <code>app/schema.py</code>, <code>app/prompts.py</code> | Generation, response validation, and prompts |
+| <code>app/cefr.py</code>, <code>app/lexicon.py</code>, <code>app/mw.py</code> | Vocabulary profiles and dictionary integrations |
+| <code>app/tts.py</code>, <code>app/pronunciation.py</code> | Audio generation and voice practice |
+| <code>app/progress.py</code>, <code>app/admin_ui.py</code>, <code>app/help_ui.py</code> | Progress, administration, and help |
+| <code>app/db.py</code>, <code>app/scheduler.py</code>, <code>app/backup.py</code>, <code>app/health.py</code> | Persistence, daily delivery, backups, and health checks |
+
+See the [changelog](CHANGELOG.md) for project history.
 
 </details>
 
